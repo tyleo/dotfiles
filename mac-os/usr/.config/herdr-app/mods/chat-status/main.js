@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, panes, terminals, focused, theme, run, window, keys } from "herdr";
+import { spaces, agents, panes, terminals, focused, theme, run, window, keys, hc, home, notify } from "herdr";
 
 // A mod pane (a chat) has no folder, so the space has no branch while one is
 // focused. The branch comes from the chat's agent terminal, even while the
@@ -17,7 +17,49 @@ function tabBranch() {
   return (hidden && panes().find((p) => p.terminal === hidden.address)?.branch) || null;
 }
 
+// Each mode runs caffeinate in a core terminal by the mode's name. Without
+// Herdr's labels it shows on no screen. It outlives the window and ends when
+// switched off or when the Mac restarts.
+const MODES = [
+  { label: "Off", tip: "The Mac sleeps as usual" },
+  { label: "Awake", tip: "The Mac stays awake. The screen still sleeps", name: "caffeinate-awake", flags: ["-i"] },
+  { label: "Screen on", tip: "The Mac and its screen stay awake", name: "caffeinate-screen", flags: ["-di"] },
+];
+
+function running() {
+  return terminals().filter((x) => x.state === "live" && !x.address.includes("/") && MODES.some((m) => m.name === x.name));
+}
+
 export default class WorkspaceStatus extends View {
+  setMode(mode, cx) {
+    const old = running().filter((x) => x.name !== mode.name);
+    const started = running().some((x) => x.name === mode.name);
+    cx.spawn(async () => {
+      // The new mode starts before the old one ends so the Mac can't sleep in between.
+      if (mode.name && !started) {
+        const r = await hc(["run", "--bg", "--rm", "--no-parent", "--name", mode.name, "--cwd", home(), "--", "caffeinate", ...mode.flags]);
+        if (r.code !== 0) return notify({ title: "Couldn't start caffeinate", body: r.stderr.trim(), level: "error" });
+      }
+      // --rm removes each terminal as it ends, so a kill's "not found" is success.
+      for (const x of old) await hc(["kill", x.address]);
+    });
+  }
+
+  caffeinate(t) {
+    const names = new Set(running().map((x) => x.name));
+    const shown = MODES.find((m) => names.has(m.name)) ?? MODES[0];
+    const segment = (m) => {
+      const on = m === shown;
+      return div().id(`caffeinate-${m.label}`).h(18).px(7).flex().items_center().rounded(4).cursor_pointer()
+        .bg(on ? (m.name ? t.accent : t.raised) : t.chrome).text_color(on ? (m.name ? t.accent_foreground : t.foreground) : t.dim)
+        .when(!on, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .tooltip(m.tip).on_click((_e, cx) => this.setMode(m, cx)).child(m.label);
+    };
+    return h_flex().gap(6).items_center()
+      .child(svg("mods/chat-status/coffee.svg").size(13).text_color(shown.name ? t.foreground : t.dim))
+      .child(h_flex().p(1).gap(1).items_center().rounded(5).border(1).border_color(t.border).children(MODES.map(segment)));
+  }
+
   // The palette key as actually bound, not a hardcoded one; without a
   // binding the hint stays useful ("commands") instead of lying.
   hint(t) {
@@ -42,6 +84,7 @@ export default class WorkspaceStatus extends View {
       .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
         .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
       .child(div().flex_1())
+      .when(window()?.platform === "macos", (el) => el.child(this.caffeinate(t)))
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
   }
 }
