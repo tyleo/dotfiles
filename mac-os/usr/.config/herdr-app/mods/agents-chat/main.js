@@ -5,11 +5,14 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
-// An agent opens on the view it was left on: its chat, which is in its tab only
-// while it's the view there, else its terminal. Focusing the terminal while
-// the chat is there would zoom it over the chat, which then closes.
+// An agent opens on the view it was left on: its chat, which exists only while
+// it's the view (in the agent's tab, or the tab its terminal stepped out of,
+// label chat.tab), else its terminal.
 function chatOf(address, pane) {
-  const tab = panes().find((p) => (pane ? p.pane === pane : p.terminal === address))?.tab;
+  const term = terminals().find((x) => x.address === address);
+  const machine = address.includes("/") ? address.split("/")[0] : null;
+  const away = term?.labels?.["chat.tab"];
+  const tab = away ? (machine ? `${machine}/${away}` : away) : panes().find((p) => (pane ? p.pane === pane : p.terminal === address))?.tab;
   return tab ? panes().find((p) => p.mod === "chat" && p.tab === tab) ?? null : null;
 }
 

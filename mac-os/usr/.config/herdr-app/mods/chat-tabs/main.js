@@ -1,16 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, terminals, run, home, notify, nextCommand, openOverlay, theme, window, shared, layout, settings, exec, appHome } from "herdr";
-
-// An app command through the CLI, awaited: run() from a mod returns nothing
-// and doesn't keep calls in order.
-async function herdr(command, args) {
-  const r = await exec("sh", ["-c", 'H=$(command -v herdr-app || echo "$HOME/.local/bin/herdr-app"); exec "$H" do "$1" "$2"', "sh", command, JSON.stringify(args)]);
-  let out = null;
-  try { out = JSON.parse(r.stdout); } catch {}
-  if (r.code !== 0 || !out || out.error) throw new Error(out?.error ?? (r.stderr.trim() || `${command} failed`));
-  return out;
-}
+import { spaces, panes, terminals, run, home, notify, nextCommand, openOverlay, theme, window, shared, layout, settings, exec, appHome, hc } from "herdr";
+import { herdr, away, awayTab, chatTab, chatTerminal, openChat, restore, show } from "./backstage.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -48,13 +39,14 @@ export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
+    this.seen = new Set();
+    this.moving = new Set();
     // From a key or another mod: "chat-tabs.switch" flips the shown tab between
-    // its chat and its agent's terminal.
+    // its chat and its agent's terminal, "chat-tabs.switch:<pane>" that pane.
     cx.spawn(async (cx) => {
       for (;;) {
-        const command = await nextCommand();
-        const tab = spaces().find((s) => s.active)?.tabs.find((x) => x.active);
-        if (command === "switch") this.switchChat(tab, cx);
+        const m = /^switch(?::(.+))?$/.exec(await nextCommand());
+        if (m) this.switchChat(m[1] ?? null, cx);
       }
     });
     cx.spawn(async () => { await sweep(); });
@@ -89,42 +81,85 @@ export default class Tabs extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
-  // The tab's chat, and the Claude or Codex terminal to open one for.
-  chatIn(tab) {
-    const inTab = panes().filter((p) => p.tab === tab?.id);
-    return {
-      chat: inTab.find((p) => p.mod === "chat"),
-      agent: inTab.find((p) => p.focused && isAgent(p)) ?? inTab.find((p) => isAgent(p)),
-    };
+  // The tab's chat, and the Claude or Codex terminal to open one for (not one
+  // that's away from its chat: that one has a chat): `pane` if it's one.
+  chatIn(tab, pane) {
+    const inTab = panes().filter((p) => p.tab === tab);
+    const agents = inTab.filter((p) => isAgent(p) && !away(terminals().find((x) => x.address === p.terminal)));
+    const agent = agents.find((p) => p.pane === pane) ?? agents.find((p) => p.focused) ?? agents[0];
+    return { chat: inTab.find((p) => p.mod === "chat"), agent };
   }
 
-  // Opens a chat zoomed over the agent's terminal, or closes the chat so the terminal shows again.
-  switchChat(tab, cx) {
-    const { chat, agent } = this.chatIn(tab);
-    if (this.toggling || (!chat && !agent)) return;
-    if (chat) return run("pane.close", { pane: chat.pane });
-    this.toggling = true;
-    cx.spawn(async () => {
-      try {
-        const { pane } = await herdr("pane.split", { direction: "right", pane: agent.pane, mod: "chat", props: { terminal: agent.terminal } });
-        await herdr("pane.zoom", { pane });
-      } catch (e) {
-        notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" });
-      }
-      this.toggling = false;
+  // Opens a chat in place of the agent's terminal, or brings the terminal back
+  // to the chat's place and closes the chat: for `pane`, else the shown tab.
+  // A tab shows one chat at most, so another agent there goes to that one.
+  switchChat(pane, cx) {
+    const target = pane && panes().find((p) => p.pane === pane);
+    if (pane && !target) return;
+    const { chat, agent } = this.chatIn(target?.tab ?? spaces().find((s) => s.active)?.tabs.find((x) => x.active)?.id, pane);
+    if (chat && target && target.pane !== chat.pane) return run("pane.focus", { pane: chat.pane });
+    if (!chat && !agent) return;
+    const term = chat ? chatTerminal(chat) : terminals().find((x) => x.address === agent.terminal);
+    if (!term) return chat && run("pane.close", { pane: chat.pane });
+    this.move(term, cx, async () => {
+      try { await (chat ? restore(term, chat) : openChat(term, agent)); }
+      catch (e) { notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" }); }
     });
   }
 
-  render() {
+  // A chat's agent terminal waits in a tab of its own while the chat shows
+  // (backstage.js). Kept here because the tab bar redraws on every tab change,
+  // so each of these happens at once: that tab never shows (the chat does
+  // instead), a chat closed some other way brings its terminal back, and
+  // closing the chat's tab closes the terminal's too, as closing a tab ends
+  // its terminals (Herdr asks first when it's the space's last tab).
+  // Returns the agents away from their chats.
+  keepParked(cx) {
+    const tabs = new Set(spaces().flatMap((s) => s.tabs.map((x) => x.id)));
+    for (const id of tabs) this.seen.add(id);
+    const active = spaces().find((s) => s.active)?.tabs.find((x) => x.active)?.id;
+    const parked = terminals().filter((x) => x.state === "live" && away(x));
+    let redirect = null;
+    for (const term of parked) {
+      const own = awayTab(term), home = chatTab(term);
+      // Not while it's moving, or before its space has loaded.
+      if (this.moving.has(term.address) || !tabs.has(own)) continue;
+      const chat = panes().find((p) => p.mod === "chat" && p.tab === home);
+      if (chat && own === active) redirect = chat;
+      else if (!chat) this.move(term, cx, tabs.has(home) ? () => show(term) : !this.seen.has(home) ? null : async () => {
+        await hc(["label", term.address, "chat.tab="]);
+        await herdr("tab.unsettle", { id: own });
+        await herdr("tab.close", { id: own });
+      });
+    }
+    if (redirect && this.redirected !== active) { run("tab.select", { id: redirect.tab }); run("pane.focus", { pane: redirect.pane }); }
+    this.redirected = redirect ? active : null;
+    return parked;
+  }
+
+  // One move per terminal at a time.
+  move(term, cx, how) {
+    if (!how || this.moving.has(term.address)) return;
+    this.moving.add(term.address);
+    cx.spawn(async () => { try { await how(); } catch {} this.moving.delete(term.address); });
+  }
+
+  render(cx) {
     const t = theme();
     const space = spaces().find(p => p.active);
-    // Settled tabs are put away unless shown.
-    const shown = (space?.tabs ?? []).filter((x) => !x.settled || x.active);
+    const parked = this.keepParked(cx);
+    const ownTabs = new Set(parked.map(awayTab));
+    // Settled tabs are put away unless shown, and a parked terminal's never shows.
+    const shown = (space?.tabs ?? []).filter((x) => (!x.settled || x.active) && !ownTabs.has(x.id));
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
     const item = (c, i) => {
-      const program = panes().find(p => p.tab === c.id && p.program?.agent)?.program ?? panes().find(p => p.tab === c.id)?.program;
+      // A chat's tab shows its parked agent's program and status.
+      const agent = parked.find((x) => chatTab(x) === c.id);
+      if (agent) c = { ...c, status: c.status ?? agent.status };
+      const program = panes().find(p => p.tab === c.id && p.program?.agent)?.program
+        ?? (agent && panes().find(p => p.terminal === agent.address)?.program) ?? panes().find(p => p.tab === c.id)?.program;
       const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)

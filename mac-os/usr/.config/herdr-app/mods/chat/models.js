@@ -39,14 +39,6 @@ export async function catalog(kind, on) {
 export const modelName = (models, id) =>
   models?.find((m) => m.id === id)?.name ?? CLAUDE_MODELS.find((m) => m.id === id || id?.startsWith(m.id))?.name ?? id ?? "";
 
-export function launchArgv(kind, model, effort, task) {
-  const argv = kind === "codex"
-    ? ["codex", ...(model ? ["-m", model] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : [])]
-    : ["claude", ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : [])];
-  if (task) argv.push(task);
-  return argv;
-}
-
 // Codex switches for the session only. Claude's /model and /effort also save
 // themselves as the default for new sessions, so its settings file is put back.
 export async function switchModel(term, kind, model, effort, on, sleep) {

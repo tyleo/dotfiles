@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window } from "herdr";
+import { spaces, panes, terminals, focused, exec, readTextFile, watchFolder, theme, settings, window } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -46,12 +46,16 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
-// A mod pane (a chat) has no folder of its own: it stands for its tab's agent terminal.
+// A mod pane (a chat) has no folder of its own: it stands for its agent
+// terminal, which waits in a tab of its own while the chat shows (label chat.tab).
 function tabCwd(pane) {
   if (!pane || pane.terminal) return null;
   const inTab = panes().filter((p) => p.tab === pane.tab && p.cwd);
   const here = inTab.find((p) => p.program?.agent || p.status) ?? inTab[0];
-  return here?.cwd ?? null;
+  if (here) return here.cwd;
+  const tab = pane.tab.split("/").pop();
+  const hidden = terminals().find((x) => x.state === "live" && x.labels?.["chat.tab"] === tab);
+  return (hidden && panes().find((p) => p.terminal === hidden.address)?.cwd) || null;
 }
 
 function location() {

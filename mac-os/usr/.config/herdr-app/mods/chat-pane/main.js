@@ -3,23 +3,15 @@
 // Shows the program's icon (the app's program table), the agent's name or
 // the terminal's title, the folder, and the agent's status; buttons split, zoom and close
 // this pane. Props from the app: { pane, terminal }. Click: focus the pane.
-// A Claude or Codex terminal gets a chat button, which opens a chat zoomed
-// over it, and a chat gets a terminal button, which closes the chat. A chat is
-// a view in place of its terminal, so it has no split or zoom buttons.
+// A Claude or Codex terminal gets a chat button, which opens a chat in its
+// place, and a chat gets a terminal button, which brings the terminal back
+// and closes the chat; so does its close button. The tab bar makes those
+// moves (chat-tabs.switch:<pane>): each takes this header's pane away, and
+// its unfinished tasks with it.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, panes, props, run, theme, home, terminals, notify } from "herdr";
-
-// An app command through the CLI, awaited: run() from a mod returns nothing
-// and doesn't keep calls in order.
-async function herdr(command, args) {
-  const r = await exec("sh", ["-c", 'H=$(command -v herdr-app || echo "$HOME/.local/bin/herdr-app"); exec "$H" do "$1" "$2"', "sh", command, JSON.stringify(args)]);
-  let out = null;
-  try { out = JSON.parse(r.stdout); } catch {}
-  if (r.code !== 0 || !out || out.error) throw new Error(out?.error ?? (r.stderr.trim() || `${command} failed`));
-  return out;
-}
+import { panes, props, run, theme, home, terminals } from "herdr";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -43,23 +35,6 @@ function chatAgent(p) {
 export default class Pane extends View {
   init() {
     this.hovered = false;
-  }
-
-  // Shows the chat in place of this agent's terminal: the one already there, else a new one.
-  toChat(p, cx) {
-    if (this.switching) return;
-    this.switching = true;
-    cx.spawn(async () => {
-      try {
-        const pane = panes().find((x) => x.tab === p.tab && x.mod === "chat")?.pane
-          ?? (await herdr("pane.split", { direction: "right", pane: p.pane, mod: "chat", props: { terminal: p.terminal } })).pane;
-        // pane.zoom on the zoomed pane would unzoom it.
-        if (!panes().find((x) => x.pane === pane)?.zoomed) await herdr("pane.zoom", { pane });
-      } catch (e) {
-        notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" });
-      }
-      this.switching = false;
-    });
   }
 
   me() {
@@ -109,11 +84,11 @@ export default class Pane extends View {
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(this.hovered, el => el
         .when(chat || chatAgent(p), (el) => el.child(this.switchButton(t, p)))
-        .when(!chat, (el) => el
-          .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
-          .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
-          .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane })))
-        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
+        .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
+        .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
+        .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
+        // Closing a chat brings its terminal back, so the agent isn't left in a hidden tab.
+        .child(this.button(t, `ph-x-${pane}`, "close", chat ? `chat-tabs.switch:${pane}` : "pane.close", { pane })));
   }
 
   // A chat icon on an agent's terminal, a terminal icon on its chat.
@@ -122,7 +97,7 @@ export default class Pane extends View {
     return div().id(`ph-s-${p.pane}`).p(3).rounded(4).text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip(chat ? "Switch to terminal" : "Switch to chat")
-      .on_click((_e, cx) => { cx.stop_propagation(); if (chat) run("pane.close", { pane: p.pane }); else this.toChat(p, cx); })
+      .on_click((_e, cx) => { cx.stop_propagation(); run(`chat-tabs.switch:${p.pane}`); })
       .child(svg(`mods/chat-pane/${chat ? "terminal" : "chat"}.svg`).size(14));
   }
 }

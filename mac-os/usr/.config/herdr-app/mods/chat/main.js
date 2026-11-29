@@ -1,13 +1,10 @@
 // A chat view of an agent terminal (Claude Code or Codex): its session log
 // rendered as markdown with images, and a composer that types into it.
-// Opened as a dialog (mod.open:chat, Cmd+N) it is the New chat form: it starts
-// the agent in a new space and opens a chat pane there, zoomed over the
-// agent's terminal, with props { terminal, started: true }.
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, Popover, InputState, Input } from "gpui-base";
 import {
-  exec, hc, run, props, terminals, panes, spaces, focused, theme, settings, appHome, home,
-  watchFolder, nextCommand, pickFolder, shared, setShared, closeOverlay, machines, openOverlay, notify, fonts,
+  exec, hc, run, props, terminals, panes, theme, settings, appHome, home,
+  watchFolder, nextCommand, shared, setShared, machines, openOverlay, notify, fonts,
   window as appWindow,
 } from "herdr";
 import * as fs from "fs/promises";
@@ -15,7 +12,7 @@ import { Buffer } from "buffer";
 import { createHash } from "crypto";
 import { Transcript } from "./parse.js";
 import { Tail, locate, agentKind, machineOf } from "./source.js";
-import { catalog, launchArgv, modelName, switchModel } from "./models.js";
+import { catalog, modelName, switchModel } from "./models.js";
 import { emojify, PICKER, emojiMatches } from "./emoji.js";
 import { parsePrompt, choose, menuAtBottom } from "./prompt.js";
 import { loadCommands, matchCommands } from "./commands.js";
@@ -71,36 +68,6 @@ const code = () => Number(settings().font_size) || 13;
 const sleep = (cx, ms) => new Promise((r) => cx.timer.after(ms, () => r()));
 const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 16);
 const shellEscape = (p) => p.replace(/([ \\'"()&;$`!*?[\]{}<>|#~])/g, "\\$1");
-const localId = (id) => id?.split("/").pop();
-const tilde = (p) => (p?.startsWith(home()) ? "~" + p.slice(home().length) : p);
-
-// The shown space: where a new chat starts by default.
-const activeSpace = () => spaces().find((s) => s.active) ?? null;
-
-// Makes a space running the agent, opens a chat pane beside its terminal and
-// zooms the chat over it. One shell run, because showing the new space closes
-// the New chat dialog, and a closed dialog's unfinished tasks are cancelled.
-const NEW_SPACE = `
-H=$(command -v herdr-app || echo "$HOME/.local/bin/herdr-app")
-out=$("$H" do space.new "$1") || { echo "$out" >&2; exit 1; }
-term=$(printf '%s\n' "$out" | sed -n 's/.*"terminal": *"\\([^"]*\\)".*/\\1/p')
-[ -n "$term" ] || { echo "$out" >&2; exit 1; }
-"$H" do pane.focus "{\\"terminal\\":\\"$term\\"}" >/dev/null
-props=$(printf '%s' "$2" | sed "s|__TERM__|$term|")
-split=$("$H" do pane.split "{\\"direction\\":\\"right\\",\\"mod\\":\\"chat\\",\\"props\\":$props}") || { echo "$split" >&2; exit 1; }
-pane=$(printf '%s\n' "$split" | sed -n 's/.*"pane": *"\\([^"]*\\)".*/\\1/p')
-[ -n "$pane" ] && "$H" do pane.zoom "{\\"pane\\":\\"$pane\\"}" >/dev/null
-echo "$term"`;
-
-// Opens a chat pane on a running agent's terminal ($1 the focus, $2 the split)
-// and zooms the chat over it, in one shell run for the same reason.
-const OPEN_ON = `
-H=$(command -v herdr-app || echo "$HOME/.local/bin/herdr-app")
-"$H" do pane.focus "$1" >/dev/null
-split=$("$H" do pane.split "$2") || { echo "$split" >&2; exit 1; }
-pane=$(printf '%s\n' "$split" | sed -n 's/.*"pane": *"\\([^"]*\\)".*/\\1/p')
-[ -n "$pane" ] && "$H" do pane.zoom "{\\"pane\\":\\"$pane\\"}" >/dev/null
-true`;
 
 
 // Claude Code's permission modes, in its shift+tab order, and how its footer names them.
@@ -174,11 +141,7 @@ export default class Chat extends View {
   init(_props, cx) {
     // The agent comes in props; localStorage is shared by copies with equal props.
     const p = props() ?? {};
-    this.dialog = Boolean(p.overlay);
-    this.term = this.dialog ? null : p.terminal ?? null;
-    this.started = Boolean(p.started);
-    // What the New chat form launched with; Claude doesn't log its effort.
-    if (p.model || p.effort) this.chosen = { model: p.model, effort: p.effort, logged: null };
+    this.term = p.terminal ?? null;
     if (shared("chat.bind")) setShared("chat.bind", null); // left by an earlier version
     this.gen = 0;
     this.t = null;
@@ -202,9 +165,8 @@ export default class Chat extends View {
     // read-only fork of it, so the agent is never interrupted.
     this.side = { open: false, items: [], off: 0, viewH: 0, contentH: 0 };
     this.menuSel = 0;
-    this.cfg = { kind: shared("chat.kind") ?? "claude", machine: p.machine ?? null, folder: null, model: null, effort: null };
 
-    this.input = TextareaState.new({ placeholder: this.dialog ? "What should the agent do? (optional)" : "Ask anything · / for commands" });
+    this.input = TextareaState.new({ placeholder: "Ask anything · / for commands" });
     this.input.set_auto_grow(1, 10);
     this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx));
@@ -262,7 +224,6 @@ export default class Chat extends View {
         cx.notify();
       }
     });
-    if (this.dialog) this.loadCatalog(this.cfg.kind, this.cfg.machine, cx);
     this.checkTimer = cx.timer.every(2000, (cx) => this.check(cx));
     this.check(cx);
   }
@@ -271,35 +232,29 @@ export default class Chat extends View {
     return terminals().find((x) => x.address === this.term) ?? null;
   }
 
-  // A chat is a view in place of its agent's terminal, so it closes once the
-  // terminal is the view again: zoomed over it, or given the keyboard. It never
-  // reads a screen that's being typed on, since a read soon after a keystroke
-  // holds back the terminal's echo for about 2.5 seconds.
-  replaced() {
-    if (this.dialog || !this.term) return false;
-    if (focused()?.terminal === this.term) return true;
-    const mine = this.myPane();
-    return Boolean(mine && panes().some((p) => p.terminal === this.term && p.tab === mine.tab && p.zoomed));
-  }
-
-  // The agent's tab and space, from the labels Herdr gives its terminal.
-  label(name) {
-    const id = this.terminal()?.labels?.[`herdr.${name}`];
+  // A tab id from the terminal's labels: Herdr's herdr.tab, or chat.tab, the
+  // chat's tab while the terminal is away.
+  label(key) {
+    const id = this.terminal()?.labels?.[key];
     const m = machineOf(this.term);
     return id ? (m ? `${m}/${id}` : id) : null;
   }
 
-  // This chat's pane, in its agent's tab.
+  // This chat's pane: in the agent's tab, or the tab the agent stepped out of
+  // (the tab bar moves it: see chat-tabs/backstage.js).
   myPane() {
-    const tab = this.label("tab");
-    return (tab && panes().find((p) => p.mod === "chat" && p.tab === tab)) ?? null;
+    for (const tab of [this.label("herdr.tab"), this.label("chat.tab")]) {
+      const mine = tab && panes().find((p) => p.mod === "chat" && p.tab === tab);
+      if (mine) return mine;
+    }
+    return null;
   }
 
   // The agent's terminal has ended (its pane was closed, or it was killed).
   // Nothing closes by itself: the chat says so and offers Close chat, since
   // terminals() can briefly miss a terminal that's still running.
   ended(term) {
-    if (this.dialog || !this.term || term?.state === "live") return false;
+    if (!this.term || term?.state === "live") return false;
     const m = machineOf(this.term);
     return terminals().length > 0 && (!m || machines().find((x) => x.name === m)?.layout === "ready");
   }
@@ -340,7 +295,6 @@ export default class Chat extends View {
     cx.spawn(async (cx) => {
       while (this.streamLoop === loop && this.terminal()?.status === "working") {
         loop.beat = Date.now();
-        if (this.replaced()) break;
         const r = await hc(["read", this.term, "--lines", "80"]).catch(() => null);
         const now = r ? live(r.stdout, kind) : null;
         const text = now?.kind === "text" ? now.text : null;
@@ -494,7 +448,7 @@ export default class Chat extends View {
   // nothing typed after the /: your top skills, then submenus for all skills,
   // the model and all commands. With a word: every command that matches.
   slash() {
-    if (this.dialog || !this.cmds) return null;
+    if (!this.cmds) return null;
     // Enter's line break lands in the box (where the cursor is) before the
     // submit that reads it; a command name has none.
     const v = this.input.value().replace(/\n/g, "");
@@ -535,7 +489,7 @@ export default class Chat extends View {
   // names match, to pick one in place of what's typed.
   updateEmoji(cx) {
     const v = this.input.value().replace(/\n/g, "");
-    const m = !this.dialog && !this.slash() && this.emojiClosed !== v ? /(^|\s):([a-z0-9_+\-]{2,})$/i.exec(v) : null;
+    const m = !this.slash() && this.emojiClosed !== v ? /(^|\s):([a-z0-9_+\-]{2,})$/i.exec(v) : null;
     if (!m) { this.emoji = null; return; }
     if (this.emoji?.v === v) return;
     cx.spawn(async (cx) => {
@@ -572,7 +526,7 @@ export default class Chat extends View {
   // of the agent's project whose paths match, to mention one by its path.
   updateMention(cx) {
     const v = this.input.value().replace(/\n/g, "");
-    const m = !this.dialog && !this.slash() && this.mentionClosed !== v ? /(^|\s)@([^\s@]*)$/.exec(v) : null;
+    const m = !this.slash() && this.mentionClosed !== v ? /(^|\s)@([^\s@]*)$/.exec(v) : null;
     if (!m) { this.mention = null; return; }
     const term = this.terminal();
     const folder = term?.foreground?.cwd ?? term?.cwd;
@@ -1109,7 +1063,7 @@ export default class Chat extends View {
       .child(h_flex().gap(8).items_center()
         .child(svg("mods/chat/icons/terminal.svg").size(14).text_color(t.dim))
         .child(div().flex_1().text_size(z(12.5)).font_semibold().child(P.seen ? `${P.command} · in the terminal` : `${P.command} · opening…`))
-        .child(this.button("panel-term", "Show terminal", (_e, cx) => this.showTerminal(cx), t))
+        .child(this.button("panel-term", "Show terminal", () => this.showTerminal(), t))
         .child(this.button("panel-close", "Close", (_e, cx) => { this.panelKeys("esc"); this.panel = null; cx.notify(); }, t)))
       .when(Boolean(q), (el) => el
         .when(Boolean(q.question), (d) => d.child(div().text_size(z(12.5)).child(this.markdown("panel-q", q.question))))
@@ -1158,7 +1112,6 @@ export default class Chat extends View {
     const term = this.terminal();
     const mine = this.myPane();
     if (mine) this.pane = mine.pane;
-    if (this.replaced()) return this.closeChat();
     const kind = agentKind(term);
     this.loadCmds(term, kind, cx);
     // A loop that went quiet has stopped (a reload of the mod ends its tasks
@@ -1196,7 +1149,6 @@ export default class Chat extends View {
       cx.spawn(async (cx) => {
         const r = await hc(["read", this.term, "--lines", "40"]);
         this.screen = r.stdout.replace(/\s+$/, "");
-        this.trustFolder();
         cx.notify();
       });
     } else if (this.t && ["idle", "done"].includes(term?.status) && !this.panelLive()) {
@@ -1217,19 +1169,6 @@ export default class Chat extends View {
       this.idleAsk = null;
       cx.notify();
     }
-  }
-
-  // The folder was picked in the New chat form, so trusting it is already
-  // decided: answer the agent's trust question for it, once, before it starts.
-  // Only a "Yes ... trust" choice; permission prompts are left to the person.
-  trustFolder() {
-    if (!this.started || this.trusted || this.t) return;
-    const q = parsePrompt(this.screen);
-    const yes = q ? q.options.findIndex((o) => /^(yes\b.*\btrust|trust and continue)/i.test(o)) : -1;
-    if (yes < 0) return;
-    this.trusted = true;
-    this.screen = null;
-    hc(["keys", this.term, ...choose(q.selected, yes)]);
   }
 
   start(file, on, kind, cx) {
@@ -1253,7 +1192,6 @@ export default class Chat extends View {
             for (const l of lines) this.t.feed(l);
             this.grew = true;
             this.cacheShown(cx);
-            this.nameSpace();
             cx.notify();
           }
           if (this.error) { this.error = null; cx.notify(); }
@@ -1270,15 +1208,6 @@ export default class Chat extends View {
         }
       }
     });
-  }
-
-  // A space this chat started is named after the conversation.
-  nameSpace() {
-    if (!this.started || this.named || !this.t?.title) return;
-    const id = this.label("space");
-    if (!id) return;
-    this.named = true;
-    if (!spaces().find((s) => s.id === id)?.named) run("space.rename", { id, name: this.t.title.slice(0, 40) });
   }
 
   userCount() {
@@ -1417,10 +1346,10 @@ export default class Chat extends View {
     if (em) return this.pickEmoji(em.items[em.sel], cx);
     if (this.panelLive()) { this.input.set_value(""); this.panelKeys("enter"); return cx.notify(); }
     const text = emojify(this.input.value().trim());
-    const cmd = this.dialog ? null : this.typedCommand();
+    const cmd = this.typedCommand();
     if (cmd) this.used(cmd.name);
     // /btw and /side never reach the agent: they open the side chat.
-    const aside = !this.dialog && /^\/(?:btw|side)(?:\s+([\s\S]*))?$/.exec(text);
+    const aside = /^\/(?:btw|side)(?:\s+([\s\S]*))?$/.exec(text);
     if (aside) {
       this.input.set_value("");
       this.openSide(aside[1]?.trim() ?? "", cx);
@@ -1428,7 +1357,6 @@ export default class Chat extends View {
     }
     if (cmd?.action && this.hostCommand(cmd, text.replace(/^\/\S+\s*/, ""), cx)) return cx.notify();
     const files = this.attach.map((a) => a.path);
-    if (this.dialog) return this.startChat(text, files, cx);
     if (this.idleAsk) { this.error = ASK_FIRST; return cx.notify(); }
     // A lone "/" would open the terminal's own menu and run its first command.
     if (!this.term || ((!text || text === "/") && !files.length)) { if (!files.length) this.input.set_value(""); return; }
@@ -1457,64 +1385,6 @@ export default class Chat extends View {
     const r = await hc(["send", this.term, message]);
     this.error = r.code === 0 ? null : r.stderr.trim() || "send failed";
     cx.notify();
-  }
-
-  // Starts the picked agent in a new space, with a chat pane over its terminal.
-  startChat(text, files, cx) {
-    const { kind, machine } = this.cfg;
-    const cat = this.loadCatalog(kind, machine, cx);
-    const model = this.cfg.model ?? cat.model, effort = this.cfg.effort ?? cat.effort;
-    const folder = this.cfg.folder || this.defaultFolder(machine);
-    if (this.starting) return;
-    if (machine && files.length) { this.error = "Attach files once the chat has started"; return cx.notify(); }
-    this.starting = true;
-    this.error = null;
-    cx.spawn(async (cx) => {
-      try {
-        const task = [...files.map(shellEscape), text].filter(Boolean).join(" ");
-        const recent = (shared("chat.recent") ?? []).filter((x) => !(x.folder === folder && x.machine === machine));
-        setShared("chat.recent", [{ folder, machine }, ...recent].slice(0, 6));
-        setShared("chat.kind", kind);
-        const spec = { folder, machine: machine ?? "", argv: launchArgv(kind, model, effort), ...(task ? { task } : {}) };
-        const chatProps = { terminal: "__TERM__", started: true, model, effort };
-        const r = await exec("sh", ["-c", NEW_SPACE, "sh", JSON.stringify(spec), JSON.stringify(chatProps)]);
-        if (r.code !== 0) throw new Error(r.stderr.trim() || "Couldn't start the chat");
-        closeOverlay(props().overlay);
-      } catch (e) {
-        this.error = String(e?.message ?? e);
-        this.starting = false;
-        cx.notify();
-      }
-    });
-    cx.notify();
-  }
-
-  // The shown space's folder when it's on that machine, else the home folder there.
-  defaultFolder(machine) {
-    const s = activeSpace();
-    return s && (s.machine ?? null) === machine && s.folder ? s.folder : machine ? "" : home();
-  }
-
-  // Opens a chat on an agent that's already running, in place of its terminal:
-  // the chat it has (the view it was left on), else a new one.
-  openOn(address, cx) {
-    cx.spawn(async (cx) => {
-      try {
-        const term = panes().find((p) => p.terminal === address);
-        if (!term) throw new Error("That agent has no pane to open a chat on");
-        const chat = panes().find((p) => p.mod === "chat" && p.tab === term.tab);
-        if (chat) run("pane.focus", { pane: chat.pane });
-        else {
-          const split = { direction: "right", pane: term.pane, mod: "chat", props: { terminal: address } };
-          const r = await exec("sh", ["-c", OPEN_ON, "sh", JSON.stringify({ pane: term.pane }), JSON.stringify(split)]);
-          if (r.code !== 0) throw new Error(r.stderr.trim() || "Couldn't open the chat");
-        }
-        closeOverlay(props().overlay);
-      } catch (e) {
-        this.error = String(e?.message ?? e);
-        cx.notify();
-      }
-    });
   }
 
   // Switches the running session's model or effort.
@@ -1547,10 +1417,13 @@ export default class Chat extends View {
     if (this.chosen?.logged !== undefined && this.t?.model && this.chosen.logged !== this.t.model
       && !this.t.model.startsWith(this.chosen.model)) this.chosen = null;
     const logged = this.t?.model ? cat?.models.find((m) => this.t.model.startsWith(m.id))?.id ?? this.t.model : null;
+    // Claude doesn't log its effort: the one it was started with, if any.
+    const argv = this.terminal()?.foreground?.argv ?? [];
+    const launched = argv.includes("--effort") ? argv[argv.indexOf("--effort") + 1] : null;
     return {
       kind, cat,
       model: this.chosen?.model ?? logged ?? cat?.model,
-      effort: this.chosen?.effort ?? this.t?.effort ?? cat?.effort,
+      effort: this.chosen?.effort ?? this.t?.effort ?? launched ?? cat?.effort,
       // A pick here holds until the log reports a mode of its own.
       mode: (this.mode && this.mode.logged === this.t?.mode ? this.mode.id : null) ?? this.t?.mode ?? (kind === "claude" ? "default" : null),
     };
@@ -1560,10 +1433,12 @@ export default class Chat extends View {
     return this.catalogs[`${kind}@${machine ?? ""}`] ?? null;
   }
 
-  // Switches to the agent's terminal: the chat closes, and the terminal is its tab's view again.
+  // Switches to the agent's terminal: the tab bar returns it to the chat's
+  // place and closes the chat.
   showTerminal() {
-    if (this.myPane()) return this.closeChat();
-    if (this.terminal()?.state === "live") run("terminal.peek", { terminal: this.term });
+    const mine = this.myPane();
+    if (mine) run(`chat-tabs.switch:${mine.pane}`);
+    else if (this.terminal()?.state === "live") run("terminal.peek", { terminal: this.term });
   }
 
   // Dropped files are copied first: a screenshot dragged from its corner
@@ -1599,12 +1474,6 @@ export default class Chat extends View {
   }
 
   // ---- drawing ----
-
-  chip(id, label, selected, action, t) {
-    return div().id(id).px(10).py(5).rounded(8).cursor_pointer().text_size(z(12)).border_1()
-      .border_color(selected ? t.accent : t.border).bg(selected ? t.selected : t.surface)
-      .text_color(selected ? t.foreground : t.muted).hover((s) => s.bg(t.hover)).on_click(action).child(label);
-  }
 
   button(id, text, action, t, primary) {
     return div().id(id).flex_none().px(10).py(5).rounded(8).cursor_pointer().text_size(z(12))
@@ -1813,68 +1682,6 @@ export default class Chat extends View {
           .child(this.markdown(`${key}-r${n}`, "~~~~text\n" + clipped.join("\n") + "\n~~~~"))));
   }
 
-  // Model and effort picks, for a new chat or the running one.
-  modelChips(prefix, cat, model, effort, pick, t) {
-    const efforts = cat?.models.find((m) => m.id === model)?.efforts ?? [];
-    const label = (text) => div().w(52).flex_none().pt(5).text_size(z(12)).text_color(t.dim).child(text);
-    return v_flex().gap(8)
-      .child(h_flex().gap(8).items_start().child(label("Model"))
-        .child(h_flex().flex_1().gap(6).flex_wrap()
-          .when(Boolean(cat?.loading), (el) => el.child(div().text_size(z(12)).text_color(t.dim).child("…")))
-          .children((cat?.models ?? []).map((m) => this.chip(`${prefix}-m-${m.id}`, m.name, m.id === model, (_e, cx) => pick(m.id, null, cx), t)))))
-      .when(efforts.length > 0, (el) => el.child(h_flex().gap(8).items_start().child(label("Effort"))
-        .child(h_flex().flex_1().gap(6).flex_wrap()
-          .children(efforts.map((e) => this.chip(`${prefix}-e-${e}`, e, e === effort, (_ev, cx) => pick(null, e, cx), t))))));
-  }
-
-  newChat(t) {
-    const { kind, machine } = this.cfg;
-    const cat = this.loadCatalogCached(kind, machine);
-    const model = this.cfg.model ?? cat?.model, effort = this.cfg.effort ?? cat?.effort;
-    const folder = this.cfg.folder || this.defaultFolder(machine) || "~";
-    const others = machines().filter((m) => m.name && m.layout === "ready").map((m) => m.name);
-    const recent = (shared("chat.recent") ?? []).filter((r) => r.machine === machine && r.folder && r.folder !== folder);
-    const running = terminals().filter((x) => agentKind(x) && x.state === "live");
-    const label = (text) => div().pt(6).text_size(z(12)).font_semibold().text_color(t.muted).child(text);
-    const form = v_flex().w_full().max_w(640).gap(10)
-      .child(div().text_size(z(18)).font_semibold().child(this.starting ? "Starting…" : "New chat"))
-      .child(label("Agent"))
-      .child(h_flex().gap(6).children(Object.entries(AGENTS).map(([k, name]) => this.chip(`agent-${k}`, name, k === kind, (_e, cx) => {
-        this.cfg = { ...this.cfg, kind: k, model: null, effort: null };
-        this.loadCatalog(k, machine, cx);
-        cx.notify();
-      }, t))))
-      .when(others.length > 0, (el) => el.child(label("Machine")).child(h_flex().gap(6).flex_wrap()
-        .children([null, ...others].map((m) => this.chip(`machine-${m ?? "here"}`, m ?? "This computer", m === machine, (_e, cx) => {
-          this.cfg = { ...this.cfg, machine: m, folder: null, model: null, effort: null };
-          this.loadCatalog(this.cfg.kind, m, cx);
-          cx.notify();
-        }, t)))))
-      .child(label("Folder"))
-      .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().px(10).py(6).rounded(8).bg(t.surface).border_1().border_color(t.border).text_size(z(12.5)).child(tilde(folder)))
-        .when(!machine, (el) => el.child(this.button("pick-folder", "Choose…", (_e, cx) => cx.spawn(async (cx) => {
-          const f = await pickFolder({ prompt: "Where should the agent work?" });
-          if (f) { this.cfg = { ...this.cfg, folder: f }; cx.notify(); }
-        }), t))))
-      .when(recent.length > 0, (el) => el.child(h_flex().gap(6).flex_wrap().children(recent.map((r, n) =>
-        this.chip(`recent-${n}`, tilde(r.folder) || "~", false, (_e, cx) => { this.cfg = { ...this.cfg, folder: r.folder }; cx.notify(); }, t)))))
-      .child(label("Model and effort"))
-      .child(this.modelChips("new", cat, model, effort, (m, e, cx) => {
-        if (m) this.cfg = { ...this.cfg, model: m };
-        if (e) this.cfg = { ...this.cfg, effort: e };
-        cx.notify();
-      }, t))
-      .child(div().pt(4).text_size(z(12)).text_color(t.dim).child("Type your first message below, or press Start to begin without one."))
-      .when(running.length > 0, (el) => el.child(label("Or continue a running agent")).children(running.map((a) =>
-        h_flex().id(`pick-${a.address}`).gap(8).px(10).py(7).rounded(8).cursor_pointer().bg(t.surface).hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => this.openOn(a.address, cx))
-          .child(div().flex_none().font_semibold().text_size(z(12.5)).child(AGENTS[agentKind(a)]))
-          .child(div().flex_1().min_w(0).truncate().text_size(z(12)).text_color(t.dim).child(`${a.title || a.address} · ${tilde(a.foreground?.cwd ?? a.cwd ?? "")}`)))));
-    return div().id("new-scroll").flex_1().min_h(0).overflow_y_scrollbar()
-      .child(h_flex().w_full().justify_center().px(24).py(24).child(form));
-  }
-
   header(term, t) {
     const { kind } = this.current();
     return v_flex().flex_none().border_b(1).border_color(t.border).bg(t.chrome)
@@ -2026,7 +1833,7 @@ export default class Chat extends View {
     return v_flex().p(12).gap(10).rounded(10).border_1().border_color(t.blocked).bg(t.background)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().font_semibold().text_size(z(12.5)).text_color(t.blocked).child(title))
-        .child(this.button("go-term2", "Show terminal", (_e, cx) => this.showTerminal(cx), t)))
+        .child(this.button("go-term2", "Show terminal", () => this.showTerminal(), t)))
       .when(Boolean(q?.question), (el) => el.child(div().text_size(z(12.5)).child(this.markdown("question", q.question))))
       .when(Boolean(q), (el) => el.child(v_flex().gap(6).children(q.options.map((o, n) =>
         h_flex().id(`choice-${n}`).px(12).py(8).gap(10).rounded(8).cursor_pointer().border_1()
@@ -2051,8 +1858,8 @@ export default class Chat extends View {
     const working = status === "working";
     const typed = Boolean(this.input.value().trim()) || this.attach.length > 0;
     // A command chosen from the menu: what it takes, under the message box.
-    const chosen = !this.dialog && !this.slash() && this.input.content().tokens.length > 0 ? this.typedCommand() : null;
-    const stop = working && !typed && !this.dialog;
+    const chosen = !this.slash() && this.input.content().tokens.length > 0 ? this.typedCommand() : null;
+    const stop = working && !typed;
     const icon = (id, text, action, on) => div().id(id).flex_none().size(30).rounded_full().flex().items_center().justify_center()
       .cursor_pointer().text_size(z(16)).text_color(t.muted).when(Boolean(on), (el) => el.bg(t.hover))
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(action).child(text);
@@ -2086,13 +1893,13 @@ export default class Chat extends View {
         .child(icon("attach", "+", (_e, cx) => this.pickFiles(cx)))
         .child(icon("emoji", "☺", (_e, cx) => { this.showEmoji = !this.showEmoji; cx.notify(); }, this.showEmoji))
         .child(div().flex_1())
-        .when(!this.dialog && Boolean(this.term), (el) => el.child(this.modeMenu(term, t)).child(this.modelMenu(term, t)))
+        .when(Boolean(this.term), (el) => el.child(this.modeMenu(term, t)).child(this.modelMenu(term, t)))
         .child(div().id("send").flex_none().size(32).rounded_full().flex().items_center().justify_center().cursor_pointer()
           .text_size(z(stop ? 12 : 16)).font_semibold()
-          .bg(stop ? t.accent : typed || this.dialog ? t.solid : t.raised)
-          .text_color(stop ? t.accent_foreground : typed || this.dialog ? t.solid_foreground : t.dim)
+          .bg(stop ? t.accent : typed ? t.solid : t.raised)
+          .text_color(stop ? t.accent_foreground : typed ? t.solid_foreground : t.dim)
           .hover((s) => s.opacity(0.85))
-          .tooltip(stop ? "Stop" : this.dialog ? "Start" : "Send")
+          .tooltip(stop ? "Stop" : "Send")
           .on_click((_e, cx) => (stop ? hc(["interrupt", this.term]) : this.send(cx)))
           .child(stop ? "■" : "↑")));
     return v_flex().flex_none().bg(t.background).px(16).pb(14).gap(8)
@@ -2202,9 +2009,9 @@ export default class Chat extends View {
       try { this.checkTimer?.cancel(); } catch {}
       this.checkTimer = cx.timer.every(2000, (cx) => this.check(cx));
     }
-    if (!this.dialog && !this.term) {
+    if (!this.term) {
       return v_flex().id("root").size_full().bg(t.background).items_center().justify_center().text_color(t.dim)
-        .child(`No agent here. Press ${shortcut("N")} for a new chat.`);
+        .child("No agent here.");
     }
     return inFont(v_flex().id("root").size_full().bg(t.background).text_color(t.foreground).text_size(z(13)), font("font"))
       .key_context("ChatRoot")
@@ -2215,10 +2022,9 @@ export default class Chat extends View {
         .child(div().text_color(t.muted).child("This agent's terminal has ended."))
         .child(div().id("close-chat").px(12).py(5).rounded(6).cursor_pointer().bg(t.solid).text_color(t.solid_foreground)
           .hover((s) => s.opacity(0.88)).on_click(() => this.closeChat()).child("Close chat"))))
-      .when(!this.dialog, (el) => el.child(this.header(term, t))
-        .child(h_flex().flex_1().min_h(0)
-          .child(v_flex().flex_1().min_w(0).h_full().child(this.body(t)).child(this.footer(term, t)))
-          .when(this.side.open, (el) => el.child(this.sidePane(t)))))
-      .when(this.dialog, (el) => el.child(this.newChat(t)).child(this.footer(term, t)));
+      .child(this.header(term, t))
+      .child(h_flex().flex_1().min_h(0)
+        .child(v_flex().flex_1().min_w(0).h_full().child(this.body(t)).child(this.footer(term, t)))
+        .when(this.side.open, (el) => el.child(this.sidePane(t))));
   }
 }
