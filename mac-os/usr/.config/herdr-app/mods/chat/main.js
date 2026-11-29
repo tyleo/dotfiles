@@ -6,7 +6,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, Popover, InputState, Input } from "gpui-base";
 import {
-  exec, hc, run, props, terminals, panes, spaces, theme, settings, appHome, home,
+  exec, hc, run, props, terminals, panes, spaces, focused, theme, settings, appHome, home,
   watchFolder, nextCommand, pickFolder, shared, setShared, closeOverlay, machines, openOverlay, notify, fonts,
   window as appWindow,
 } from "herdr";
@@ -262,6 +262,13 @@ export default class Chat extends View {
     return terminals().find((x) => x.address === this.term) ?? null;
   }
 
+  // Whether keys typed now go to the agent's terminal. The polls below don't
+  // read its screen then, since a read soon after a keystroke holds back the
+  // terminal's echo for about 2.5 seconds.
+  typingThere() {
+    return focused()?.terminal === this.term;
+  }
+
   // The agent's tab and space, from the labels Herdr gives its terminal.
   label(name) {
     const id = this.terminal()?.labels?.[`herdr.${name}`];
@@ -328,6 +335,7 @@ export default class Chat extends View {
     cx.spawn(async (cx) => {
       while (this.streamLoop === loop && this.terminal()?.status === "working") {
         loop.beat = Date.now();
+        if (this.typingThere()) { await exec("sh", ["-c", "sleep 0.35"]); continue; }
         const r = await hc(["read", this.term, "--lines", "80"]).catch(() => null);
         const now = r ? live(r.stdout, kind) : null;
         const text = now?.kind === "text" ? now.text : null;
@@ -1202,7 +1210,8 @@ export default class Chat extends View {
     // already reports a status has started: until its log loads, its screen
     // is the conversation, and a numbered list there isn't a question.
     const started = ["working", "idle", "done"].includes(term?.status);
-    if (term?.status === "blocked" || (term && !this.t && term.state === "live" && !started)) {
+    const typing = this.typingThere();
+    if (!typing && (term?.status === "blocked" || (term && !this.t && term.state === "live" && !started))) {
       this.idleAsk = null;
       cx.spawn(async (cx) => {
         const r = await hc(["read", this.term, "--lines", "40"]);
@@ -1210,7 +1219,7 @@ export default class Chat extends View {
         this.trustFolder();
         cx.notify();
       });
-    } else if (this.t && ["idle", "done"].includes(term?.status) && !this.panelLive()) {
+    } else if (!typing && this.t && ["idle", "done"].includes(term?.status) && !this.panelLive()) {
       // A menu the agent opens on its own once a turn ends (an offer, a setup
       // form) doesn't report "blocked": only the screen shows it.
       cx.spawn(async (cx) => {
