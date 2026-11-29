@@ -335,7 +335,12 @@ export default class Chat extends View {
     cx.spawn(async (cx) => {
       while (this.streamLoop === loop && this.terminal()?.status === "working") {
         loop.beat = Date.now();
-        if (this.typingThere()) { await exec("sh", ["-c", "sleep 0.35"]); continue; }
+        // Unread while the person types there, the last read would go stale.
+        if (this.typingThere()) {
+          if (this.stream || this.running) { this.stream = null; this.running = null; cx.notify(); }
+          await exec("sh", ["-c", "sleep 0.35"]);
+          continue;
+        }
         const r = await hc(["read", this.term, "--lines", "80"]).catch(() => null);
         const now = r ? live(r.stdout, kind) : null;
         const text = now?.kind === "text" ? now.text : null;
