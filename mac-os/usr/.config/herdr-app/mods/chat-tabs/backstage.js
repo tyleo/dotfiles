@@ -1,15 +1,14 @@
-// A chat takes its agent terminal's place in the tab: the terminal steps out
-// into a tab of its own, settled and never shown (the tab bar shows the chat
-// instead), and whatever else sits beside the chat stays. Switching back
-// returns the terminal to the chat's place and closes the chat. Each move
-// leaves both in the tab for a command or two (25 ms each), since Herdr
-// can't swap what a pane shows in place.
+// A chat takes its agent terminal's place in the tab, and the terminal moves to
+// a settled tab of its own. The tab's other panes stay put. Switching back
+// returns the terminal to the chat's place and closes the chat. During each
+// move both share the tab for a command or two because Herdr can't change
+// what a pane shows.
 // Herdr places a terminal by its labels (herdr.space, herdr.tab): parking
 // takes its pane and those labels away, and labelling it again adopts it
 // into that tab, still running. `chat.tab` on the terminal remembers the
-// chat's tab while it's away. Only the tab bar runs these moves (others send
-// it chat-tabs.switch:<pane>): it's always up, while a move started from a
-// pane it takes away would stop halfway, its tasks ending with the pane.
+// chat's tab while it's away.
+// Only the tab bar runs these moves. Other mods send it chat-tabs.switch:<pane>
+// because a move can take away their pane, and a mod's tasks end with its pane.
 
 import { exec, hc, panes, terminals } from "herdr";
 
@@ -26,7 +25,7 @@ export async function herdr(command, args) {
 const local = (id) => String(id).split("/").pop();
 const machine = (address) => (address.includes("/") ? address.split("/")[0] : null);
 const pause = (s) => exec("sh", ["-c", `sleep ${s}`]);
-// A tab id on the terminal's machine, as panes() and spaces() name tabs.
+// A tab id on the terminal's machine, in the form panes() and spaces() use.
 const named = (term, id) => (id && machine(term.address) ? `${machine(term.address)}/${id}` : id ?? null);
 
 async function labels(address) {
@@ -34,8 +33,7 @@ async function labels(address) {
   try { return JSON.parse(r.stdout).labels ?? {}; } catch { return {}; }
 }
 
-// Parks the terminal and labels it into `tab` of `space` (ids on its machine),
-// with any `more` labels.
+// `space` and `tab` are ids on the terminal's machine.
 async function moveTo(address, space, tab, ...more) {
   await herdr("terminal.park", { terminal: address });
   // The park lands once the machine replies: until then, new labels would be lost.
@@ -72,8 +70,7 @@ async function hide(term, fromTab) {
   }
 }
 
-// Opens a chat in place of the agent's terminal `term`, whose pane is `pane`:
-// the chat splits off it and the terminal steps out right after.
+// Opens a chat in place of the agent terminal `term` in `pane`.
 export async function openChat(term, pane) {
   await herdr("pane.split", { direction: "right", pane: pane.pane, mod: "chat", props: { terminal: term.address } });
   await hide(term, pane.tab);
@@ -94,12 +91,11 @@ export function chatTerminal(chat) {
     && (here ? x.address === here.terminal : x.labels?.["chat.tab"] === local(chat.tab) && away(x))) ?? null;
 }
 
-// Switches from the chat `chat` (its pane) back to its terminal: the terminal
-// returns to the chat's place, and the chat closes. `chat.tab` goes last, so
-// the tab bar never takes the move for a chat closed some other way.
+// Switches from the chat pane `chat` back to its terminal `term`, which takes
+// the chat's place.
 export async function restore(term, chat) {
   if (away(term)) await moveTo(term.address, term.labels["herdr.space"], local(chat.tab));
-  // Herdr adopts a returning terminal on its next look, last in the tab.
+  // Herdr adopts a returning terminal on its next look and puts it last in the tab.
   let pane = null;
   for (let i = 0; i < 150 && !pane; i++) {
     pane = panes().find((p) => p.terminal === term.address && p.tab === chat.tab)?.pane;

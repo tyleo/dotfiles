@@ -47,8 +47,8 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
-// A mod pane (a chat) has no folder of its own: it stands for its agent
-// terminal, which waits in a tab of its own while the chat shows (label chat.tab).
+// A chat pane has no folder. It uses its agent terminal's folder, even while
+// the terminal waits in another tab (label chat.tab).
 function tabCwd(pane) {
   if (!pane || pane.terminal) return null;
   const inTab = panes().filter((p) => p.tab === pane.tab && p.cwd);

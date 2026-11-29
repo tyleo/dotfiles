@@ -3,11 +3,8 @@
 // Shows the program's icon (the app's program table), the agent's name or
 // the terminal's title, the folder, and the agent's status; buttons split, zoom and close
 // this pane. Props from the app: { pane, terminal }. Click: focus the pane.
-// A Claude or Codex terminal gets a chat button, which opens a chat in its
-// place, and a chat gets a terminal button, which brings the terminal back
-// and closes the chat; so does its close button. The tab bar makes those
-// moves (chat-tabs.switch:<pane>): each takes this header's pane away, and
-// its unfinished tasks with it.
+// Chat switches go through the tab bar (chat-tabs.switch:<pane>) because each
+// one takes this header's pane away, which would stop a switch run from here.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
@@ -87,7 +84,6 @@ export default class Pane extends View {
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        // Closing a chat brings its terminal back, so the agent isn't left in a hidden tab.
         .child(this.button(t, `ph-x-${pane}`, "close", chat ? `chat-tabs.switch:${pane}` : "pane.close", { pane })));
   }
 

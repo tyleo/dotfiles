@@ -213,7 +213,6 @@ export default class Chat extends View {
       ]);
     } catch {}
 
-    // chat-tabs clears out this folder (see its sweep).
     cx.spawn(async (cx) => {
       await fs.mkdir(`${appHome()}/${CACHE}`, { recursive: true }).catch(() => {});
     });
@@ -232,16 +231,14 @@ export default class Chat extends View {
     return terminals().find((x) => x.address === this.term) ?? null;
   }
 
-  // A tab id from the terminal's labels: Herdr's herdr.tab, or chat.tab, the
-  // chat's tab while the terminal is away.
+  // A tab id from the terminal's labels, in the form panes() uses.
   label(key) {
     const id = this.terminal()?.labels?.[key];
     const m = machineOf(this.term);
     return id ? (m ? `${m}/${id}` : id) : null;
   }
 
-  // This chat's pane: in the agent's tab, or the tab the agent stepped out of
-  // (the tab bar moves it: see chat-tabs/backstage.js).
+  // This chat's pane: in the agent's tab, or the tab the agent stepped out of.
   myPane() {
     for (const tab of [this.label("herdr.tab"), this.label("chat.tab")]) {
       const mine = tab && panes().find((p) => p.mod === "chat" && p.tab === tab);
@@ -1312,8 +1309,7 @@ export default class Chat extends View {
     }
   }
 
-  // The copies go in this chat's own folder, which chat-tabs removes once the
-  // chat has closed. An image already in Herdr's folder (an attachment) shows in place.
+  // An image already in Herdr's folder, like an attachment, shows in place.
   cache(img, cx) {
     img.ref ??= img.data ? hash(img.data.slice(0, 8192) + img.data.length) : hash(img.path);
     if (this.images[img.ref]) return;
@@ -1417,7 +1413,7 @@ export default class Chat extends View {
     if (this.chosen?.logged !== undefined && this.t?.model && this.chosen.logged !== this.t.model
       && !this.t.model.startsWith(this.chosen.model)) this.chosen = null;
     const logged = this.t?.model ? cat?.models.find((m) => this.t.model.startsWith(m.id))?.id ?? this.t.model : null;
-    // Claude doesn't log its effort: the one it was started with, if any.
+    // Claude doesn't log its effort, so the launch flag `--effort` fills in.
     const argv = this.terminal()?.foreground?.argv ?? [];
     const launched = argv.includes("--effort") ? argv[argv.indexOf("--effort") + 1] : null;
     return {
@@ -1433,8 +1429,6 @@ export default class Chat extends View {
     return this.catalogs[`${kind}@${machine ?? ""}`] ?? null;
   }
 
-  // Switches to the agent's terminal: the tab bar returns it to the chat's
-  // place and closes the chat.
   showTerminal() {
     const mine = this.myPane();
     if (mine) run(`chat-tabs.switch:${mine.pane}`);

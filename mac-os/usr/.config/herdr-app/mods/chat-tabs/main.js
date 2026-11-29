@@ -20,10 +20,9 @@ function isAgent(pane) {
   return what.includes("claude") || what.includes("codex");
 }
 
-// What chats leave on this device, under data/chat: each chat's copies of the
-// images it shows (panes/<its pane>) go once it has closed; files attached to
-// a message, and the chats' stored settings, a week after their last change.
-// The tab bar is always up, so it sweeps whether or not a chat is open.
+// Clears what chats leave under data/chat: a chat's image copies once the chat
+// has closed, and attachments and stored settings after a week untouched. The
+// tab bar runs the sweep because it's always up, even with no chat open.
 const CHATS = "data/chat";
 async function sweep() {
   const dir = `${appHome()}/${CHATS}`;
@@ -41,8 +40,8 @@ export default class Tabs extends View {
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
     this.seen = new Set();
     this.moving = new Set();
-    // From a key or another mod: "chat-tabs.switch" flips the shown tab between
-    // its chat and its agent's terminal, "chat-tabs.switch:<pane>" that pane.
+    // "chat-tabs.switch" from a key or another mod flips the shown tab between
+    // its chat and its agent's terminal. "chat-tabs.switch:<pane>" flips that pane.
     cx.spawn(async (cx) => {
       for (;;) {
         const m = /^switch(?::(.+))?$/.exec(await nextCommand());
@@ -81,8 +80,8 @@ export default class Tabs extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
-  // The tab's chat, and the Claude or Codex terminal to open one for (not one
-  // that's away from its chat: that one has a chat): `pane` if it's one.
+  // The tab's chat, and the agent terminal to open one for, preferring `pane`.
+  // An agent away from its chat already has a chat, so it doesn't count.
   chatIn(tab, pane) {
     const inTab = panes().filter((p) => p.tab === tab);
     const agents = inTab.filter((p) => isAgent(p) && !away(terminals().find((x) => x.address === p.terminal)));
@@ -90,9 +89,8 @@ export default class Tabs extends View {
     return { chat: inTab.find((p) => p.mod === "chat"), agent };
   }
 
-  // Opens a chat in place of the agent's terminal, or brings the terminal back
-  // to the chat's place and closes the chat: for `pane`, else the shown tab.
-  // A tab shows one chat at most, so another agent there goes to that one.
+  // Flips `pane`, else the shown tab, between a chat and its agent's terminal.
+  // A tab holds one chat at most, so a switch on another agent there focuses that chat.
   switchChat(pane, cx) {
     const target = pane && panes().find((p) => p.pane === pane);
     if (pane && !target) return;
@@ -107,13 +105,13 @@ export default class Tabs extends View {
     });
   }
 
-  // A chat's agent terminal waits in a tab of its own while the chat shows
-  // (backstage.js). Kept here because the tab bar redraws on every tab change,
-  // so each of these happens at once: that tab never shows (the chat does
-  // instead), a chat closed some other way brings its terminal back, and
-  // closing the chat's tab closes the terminal's too, as closing a tab ends
-  // its terminals (Herdr asks first when it's the space's last tab).
-  // Returns the agents away from their chats.
+  // The tab bar redraws on each tab change and calls this each time, so these
+  // happen at once:
+  //   1. Showing an away terminal's tab shows its chat instead
+  //   2. A chat closed some other way brings its terminal back
+  //   3. Closing a chat's tab closes its terminal's tab and ends the agent, like
+  //      closing any tab
+  // Returns the terminals away from their chats.
   keepParked(cx) {
     const tabs = new Set(spaces().flatMap((s) => s.tabs.map((x) => x.id)));
     for (const id of tabs) this.seen.add(id);
@@ -149,7 +147,7 @@ export default class Tabs extends View {
     const space = spaces().find(p => p.active);
     const parked = this.keepParked(cx);
     const ownTabs = new Set(parked.map(awayTab));
-    // Settled tabs are put away unless shown, and a parked terminal's never shows.
+    // Settled tabs hide unless active. An away terminal's tab never shows.
     const shown = (space?.tabs ?? []).filter((x) => (!x.settled || x.active) && !ownTabs.has(x.id));
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))

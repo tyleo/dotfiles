@@ -5,9 +5,8 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
-// An agent opens on the view it was left on: its chat, which exists only while
-// it's the view (in the agent's tab, or the tab its terminal stepped out of,
-// label chat.tab), else its terminal.
+// The agent's chat, if it's showing one: in the tab its terminal stepped out
+// of (label chat.tab), else in the terminal's tab.
 function chatOf(address, pane) {
   const term = terminals().find((x) => x.address === address);
   const machine = address.includes("/") ? address.split("/")[0] : null;

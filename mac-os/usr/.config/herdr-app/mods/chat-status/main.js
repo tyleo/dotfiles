@@ -3,8 +3,8 @@ import { h_flex } from "gpui-base";
 import { spaces, agents, panes, terminals, focused, theme, run, window, keys } from "herdr";
 
 // A mod pane (a chat) has no folder, so the space has no branch while one is
-// focused: it stands for its agent terminal, which waits in a tab of its own
-// while the chat shows (label chat.tab).
+// focused. The branch comes from the chat's agent terminal, even while the
+// terminal waits in another tab (label chat.tab).
 function tabBranch() {
   const f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;

@@ -29,7 +29,7 @@ if ! command -v herdr &>/dev/null; then
   curl -fsSL https://herdr.dev/install.sh | sh
 fi
 
-# herdr's agent hooks, since the tracked Claude settings call its hook script.
+# The tracked Claude settings call herdr's agent hooks.
 for agent in claude codex; do
   "$HOME/.local/bin/herdr" integration install "$agent"
 done
