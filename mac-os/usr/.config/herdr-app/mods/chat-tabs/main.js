@@ -1,7 +1,16 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, terminals, run, home, notify, nextCommand, openOverlay, theme, window, shared, layout, settings } from "herdr";
-import { herdr, away, show } from "./backstage.js";
+import { spaces, panes, terminals, run, home, notify, nextCommand, openOverlay, theme, window, shared, layout, settings, exec, appHome } from "herdr";
+
+// An app command through the CLI, awaited: run() from a mod returns nothing
+// and doesn't keep calls in order.
+async function herdr(command, args) {
+  const r = await exec("sh", ["-c", 'H=$(command -v herdr-app || echo "$HOME/.local/bin/herdr-app"); exec "$H" do "$1" "$2"', "sh", command, JSON.stringify(args)]);
+  let out = null;
+  try { out = JSON.parse(r.stdout); } catch {}
+  if (r.code !== 0 || !out || out.error) throw new Error(out?.error ?? (r.stderr.trim() || `${command} failed`));
+  return out;
+}
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -20,18 +29,19 @@ function isAgent(pane) {
   return what.includes("claude") || what.includes("codex");
 }
 
-// An agent terminal that moved out of its chat's tab (Hide terminal).
-function hasChat(pane) {
-  return Boolean(terminals().find((x) => x.address === pane.terminal)?.labels?.["chat.tab"]);
-}
-
-// The tab of the chat that agent terminal stepped out of, as tabs are named in
-// the lists (with the machine in front for another machine's terminal).
-function chatTabOf(pane) {
-  const term = pane.terminal && terminals().find((x) => x.address === pane.terminal);
-  const id = term?.labels?.["chat.tab"];
-  if (!id) return null;
-  return term.address.includes("/") ? `${term.address.split("/")[0]}/${id}` : id;
+// What chats leave on this device, under data/chat: each chat's copies of the
+// images it shows (panes/<its pane>) go once it has closed; files attached to
+// a message, and the chats' stored settings, a week after their last change.
+// The tab bar is always up, so it sweeps whether or not a chat is open.
+const CHATS = "data/chat";
+async function sweep() {
+  const dir = `${appHome()}/${CHATS}`;
+  const r = await exec("find", [`${dir}/panes`, "-mindepth", "1", "-maxdepth", "1"]).catch(() => null);
+  const open = new Set(panes().filter((p) => p.mod === "chat").map((p) => encodeURIComponent(p.pane)));
+  const closed = (r?.stdout ?? "").split("\n").filter((f) => f && !open.has(f.split("/").pop()));
+  if (closed.length) await exec("rm", ["-rf", ...closed]).catch(() => {});
+  await exec("find", [dir, "-maxdepth", "1", "-type", "f", "-mtime", "+7", "-delete"]).catch(() => {});
+  await exec("find", [`${dir}/files`, "-type", "f", "-mtime", "+7", "-delete"]).catch(() => {});
 }
 
 export default class Tabs extends View {
@@ -39,15 +49,16 @@ export default class Tabs extends View {
     this.pressed = null;
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
     // From a key or another mod: "chat-tabs.switch" flips the shown tab between
-    // its chat and its agent's terminal, "chat-tabs.toggle" presses the Chat button.
+    // its chat and its agent's terminal.
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
         const tab = spaces().find((s) => s.active)?.tabs.find((x) => x.active);
         if (command === "switch") this.switchChat(tab, cx);
-        else if (command === "toggle") this.toggleChat(tab, cx);
       }
     });
+    cx.spawn(async () => { await sweep(); });
+    this.sweepTimer = cx.timer.every(60000, (cx) => cx.spawn(async () => { await sweep(); }));
   }
 
   // The side panel is remembered per space: switching shows that space's choice
@@ -78,56 +89,25 @@ export default class Tabs extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
-  // "Chat": shown while the tab has a chat, or a Claude or Codex terminal to
-  // open one for. Puts the chat to the right of the agent's terminal, side by
-  // side, and closes it from there. The pane header's switch buttons (chat-pane)
-  // show one of the two alone.
-  // "Back to chat": shown in the tab of an agent terminal that Hide terminal
-  // moved out of its chat (Herdr shows that tab when the agent is picked from
-  // the lists). Goes to the chat's tab and puts this one away again.
-  chatIn(tab, space) {
+  // The tab's chat, and the Claude or Codex terminal to open one for.
+  chatIn(tab) {
     const inTab = panes().filter((p) => p.tab === tab?.id);
-    const back = inTab.map(chatTabOf).find((id) => id && id !== tab?.id && space?.tabs?.some((x) => x.id === id));
     return {
-      back,
       chat: inTab.find((p) => p.mod === "chat"),
-      // Not an agent whose chat it hid from (Hide terminal): that one has a chat.
-      agent: inTab.find((p) => p.focused && isAgent(p) && !hasChat(p)) ?? inTab.find((p) => isAgent(p) && !hasChat(p)),
-      zoomed: inTab.find((p) => p.zoomed),
+      agent: inTab.find((p) => p.focused && isAgent(p)) ?? inTab.find((p) => isAgent(p)),
     };
   }
 
-  // One step toward the chat sitting beside its agent, and from there it closes.
-  toggleChat(tab, cx) {
-    const { chat, agent, zoomed } = this.chatIn(tab);
+  // Opens a chat zoomed over the agent's terminal, or closes the chat so the terminal shows again.
+  switchChat(tab, cx) {
+    const { chat, agent } = this.chatIn(tab);
     if (this.toggling || (!chat && !agent)) return;
+    if (chat) return run("pane.close", { pane: chat.pane });
     this.toggling = true;
     cx.spawn(async () => {
       try {
-        // Side by side needs the tab unzoomed.
-        if (zoomed) await herdr("pane.zoom", { pane: zoomed.pane });
-        if (!chat) await herdr("pane.split", { direction: "right", pane: agent.pane, mod: "chat", props: { terminal: agent.terminal } });
-        else if (!zoomed) await this.closeChat(chat);
-      } catch (e) {
-        notify({ title: "Couldn't toggle the chat", body: String(e?.message ?? e), level: "error" });
-      }
-      this.toggling = false;
-    });
-  }
-
-  // Shows the chat alone, or the agent's terminal alone when the chat is the one
-  // showing. The first time, it opens the chat. Same as the pane header's switch buttons.
-  switchChat(tab, cx) {
-    const { chat, agent, zoomed } = this.chatIn(tab);
-    if (this.toggling || (!chat && !agent)) return;
-    this.toggling = true;
-    cx.spawn(async (cx) => {
-      try {
-        let to = chat?.pane;
-        if (!chat) to = (await herdr("pane.split", { direction: "right", pane: agent.pane, mod: "chat", props: { terminal: agent.terminal } })).pane;
-        else if (chat.zoomed || (!zoomed && chat.focused)) to = await this.terminalOf(chat, cx);
-        // pane.zoom on the zoomed pane would unzoom it.
-        if (to && !panes().find((p) => p.pane === to)?.zoomed) await herdr("pane.zoom", { pane: to });
+        const { pane } = await herdr("pane.split", { direction: "right", pane: agent.pane, mod: "chat", props: { terminal: agent.terminal } });
+        await herdr("pane.zoom", { pane });
       } catch (e) {
         notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" });
       }
@@ -135,39 +115,10 @@ export default class Tabs extends View {
     });
   }
 
-  // The pane of a chat's agent terminal, back in the tab first if Hide terminal moved it out.
-  async terminalOf(chat, cx) {
-    const here = panes().find((p) => p.tab === chat.tab && isAgent(p));
-    if (here) return here.pane;
-    const id = chat.tab.split("/").pop();
-    const term = terminals().find((x) => x.state === "live" && x.labels?.["chat.tab"] === id && away(x));
-    if (!term) return null;
-    await show(term);
-    // Herdr adopts a returning terminal on its next look, last in the tab.
-    for (let i = 0; i < 30; i++) {
-      const pane = panes().find((p) => p.terminal === term.address && p.tab === chat.tab)?.pane;
-      if (pane) {
-        // Trade places so the chat stays on the right.
-        await herdr("pane.swap", { pane, target: chat.pane }).catch(() => {});
-        return pane;
-      }
-      await new Promise((r) => cx.timer.after(100, () => r()));
-    }
-    return null;
-  }
-
-  // Closes only the chat. Its terminal comes back first if Hide terminal moved it out of the tab.
-  async closeChat(chat) {
-    const id = chat.tab.split("/").pop();
-    const term = terminals().find((x) => x.state === "live" && x.labels?.["chat.tab"] === id && away(x));
-    if (term) await show(term);
-    await herdr("pane.close", { pane: chat.pane });
-  }
-
   render() {
     const t = theme();
     const space = spaces().find(p => p.active);
-    // Settled tabs are put away (a chat's hidden agent terminal lives in one) unless shown.
+    // Settled tabs are put away unless shown.
     const shown = (space?.tabs ?? []).filter((x) => !x.settled || x.active);
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -209,26 +160,11 @@ export default class Tabs extends View {
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14)).child(label);
     };
-    const tab = shown.find((c) => c.active);
-    const { chat, agent, back, zoomed } = this.chatIn(tab, space);
-    const beside = Boolean(chat && !zoomed);
-    const chatToggle = h_flex().id("panel-chat").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-      .text_size(12).bg(beside ? t.selected : t.chrome).text_color(beside ? t.foreground : t.muted)
-      .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-      .on_click((_e, cx) => this.toggleChat(tab, cx))
-      .child(svg("mods/chat-tabs/chat.svg").size(14)).child("Chat");
-    const backButton = h_flex().id("panel-back-chat").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-      .text_size(12).bg(t.chrome).text_color(t.accent).border_1().border_color(t.accent)
-      .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-      .on_click(() => { run("tab.select", { id: back }); run("tab.settle", { id: tab.id }); })
-      .child(svg("mods/chat-tabs/chat.svg").size(14)).child("Back to chat");
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
-      .when(Boolean(chat || agent), el => el.child(chatToggle))
-      .when(Boolean(back && !chat), el => el.child(backButton))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/chat-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

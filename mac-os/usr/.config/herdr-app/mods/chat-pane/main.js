@@ -3,19 +3,23 @@
 // Shows the program's icon (the app's program table), the agent's name or
 // the terminal's title, the folder, and the agent's status; buttons split, zoom and close
 // this pane. Props from the app: { pane, terminal }. Click: focus the pane.
-// Closing an agent's terminal that has a chat beside it (the close button)
-// asks first: it would end the agent.
-// The question is this mod opened as a dialog, with props { ask, chat }.
-// Splitting a zoomed chat keeps its agent's terminal hidden: it moves out of
-// the tab (backstage.js), so only the new terminal joins the chat.
-// A Claude or Codex terminal gets a chat button and a chat gets a terminal
-// button: each shows the other one alone in the tab by moving the zoom to it.
+// A Claude or Codex terminal gets a chat button, which opens a chat zoomed
+// over it, and a chat gets a terminal button, which closes the chat. A chat is
+// a view in place of its terminal, so it has no split or zoom buttons.
 
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
-import { panes, props, run, theme, home, terminals, spaces, notify, openOverlay, closeOverlay } from "herdr";
-import { herdr, chatTab, away, hide, show } from "./backstage.js";
+import { h_flex } from "gpui-base";
+import { exec, panes, props, run, theme, home, terminals, notify } from "herdr";
 
+// An app command through the CLI, awaited: run() from a mod returns nothing
+// and doesn't keep calls in order.
+async function herdr(command, args) {
+  const r = await exec("sh", ["-c", 'H=$(command -v herdr-app || echo "$HOME/.local/bin/herdr-app"); exec "$H" do "$1" "$2"', "sh", command, JSON.stringify(args)]);
+  let out = null;
+  try { out = JSON.parse(r.stdout); } catch {}
+  if (r.code !== 0 || !out || out.error) throw new Error(out?.error ?? (r.stderr.trim() || `${command} failed`));
+  return out;
+}
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -37,105 +41,24 @@ function chatAgent(p) {
 }
 
 export default class Pane extends View {
-  init(_props, cx) {
+  init() {
     this.hovered = false;
-    if (props()?.overlay) {
-      this.handle = cx.focus_handle();
-      this.handle.focus();
-    }
   }
 
-  // Closes the pane. A chat closes alone and its agent keeps running. An agent's
-  // terminal with a chat beside it asks first, since closing it ends the agent.
-  // (Not `close`: Herdr calls a View's close() itself whenever a copy goes away.)
-  closePane(p, cx) {
-    if (p.mod === "chat") return this.closeChat(p, cx);
-    const inTab = panes().filter((x) => x.tab === p.tab && x.pane !== p.pane);
-    // Plain shells split beside them close like any other pane.
-    const isAgent = (x) => x.terminal && (x.program?.agent || x.status);
-    const chat = isAgent(p) ? inTab.find((x) => x.mod === "chat") : null;
-    if (!chat) return run("pane.close", { pane: p.pane });
-    openOverlay({ mod: "chat-pane", kind: "dialog", width: 420, height: 170, props: { ask: p.pane, chat: chat.pane } });
-  }
-
-  // Closes only the chat. Its terminal comes back first if Hide terminal moved it out of the tab.
-  closeChat(p, cx) {
-    const term = terminals().find((x) => x.address === this.agentOf(p)?.terminal);
-    if (!away(term)) return run("pane.close", { pane: p.pane });
-    cx.spawn(async () => { try { await show(term); } catch {} run("pane.close", { pane: p.pane }); });
-  }
-
-  // Shows the chat alone in this agent's tab: the one already there, else a new one.
+  // Shows the chat in place of this agent's terminal: the one already there, else a new one.
   toChat(p, cx) {
-    const term = terminals().find((x) => x.address === p.terminal);
-    // A terminal that Hide terminal moved out goes back to its chat's tab.
-    const back = away(term) ? chatTab(term) : null;
-    if (back && spaces().some((s) => s.tabs.some((x) => x.id === back))) {
-      run("tab.select", { id: back });
-      run("tab.settle", { id: p.tab });
-      return;
-    }
-    this.switchTo(cx, async () =>
-      panes().find((x) => x.tab === p.tab && x.mod === "chat")?.pane
-        ?? (await herdr("pane.split", { direction: "right", pane: p.pane, mod: "chat", props: { terminal: p.terminal } })).pane);
-  }
-
-  // Shows this chat's agent terminal alone in the tab, back from its own tab if it hid.
-  toTerminal(p, cx) {
-    const address = this.agentOf(p)?.terminal;
-    if (!address) return;
-    this.switchTo(cx, async (cx) => {
-      const term = terminals().find((x) => x.address === address);
-      const back = away(term);
-      if (back) await show(term);
-      // Herdr adopts a returning terminal on its next look.
-      for (let i = 0; i < 30; i++) {
-        const pane = panes().find((x) => x.terminal === address && x.tab === p.tab)?.pane;
-        // It lands last in the tab: trade places so the chat stays on the right.
-        if (pane && back) await herdr("pane.swap", { pane, target: p.pane }).catch(() => {});
-        if (pane) return pane;
-        await new Promise((r) => cx.timer.after(100, () => r()));
-      }
-      throw new Error("The terminal didn't come back to this tab");
-    });
-  }
-
-  // Moves the tab's zoom to the pane `find` resolves to, one switch at a time.
-  switchTo(cx, find) {
     if (this.switching) return;
     this.switching = true;
-    cx.spawn(async (cx) => {
+    cx.spawn(async () => {
       try {
-        const pane = await find(cx);
+        const pane = panes().find((x) => x.tab === p.tab && x.mod === "chat")?.pane
+          ?? (await herdr("pane.split", { direction: "right", pane: p.pane, mod: "chat", props: { terminal: p.terminal } })).pane;
         // pane.zoom on the zoomed pane would unzoom it.
         if (!panes().find((x) => x.pane === pane)?.zoomed) await herdr("pane.zoom", { pane });
       } catch (e) {
         notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" });
       }
       this.switching = false;
-    });
-  }
-
-  // A chat pane's agent: its terminal's pane in the tab, or the terminal it hid away.
-  agentOf(chat) {
-    const here = panes().find((x) => x.tab === chat.tab && x.terminal && (x.program?.agent || x.status));
-    if (here) return here;
-    const tab = chat.tab.split("/").pop();
-    const term = terminals().find((x) => x.state === "live" && x.labels?.["chat.tab"] === tab && away(x));
-    return term ? { terminal: term.address, pane: panes().find((x) => x.terminal === term.address)?.pane } : null;
-  }
-
-  // Splits beside a zoomed chat without showing its agent: the agent's terminal
-  // leaves the tab first, then the chat unzooms beside the new terminal.
-  split(p, direction, cx) {
-    const agent = p.mod === "chat" && p.zoomed ? panes().find((x) => x.tab === p.tab && x.terminal && (x.program?.agent || x.status)) : null;
-    if (!agent) return run("pane.split", { direction, pane: p.pane });
-    cx.spawn(async () => {
-      try {
-        await hide(terminals().find((x) => x.address === agent.terminal), p.tab);
-        await herdr("pane.zoom", { pane: p.pane });
-      } catch {}
-      run("pane.split", { direction, pane: p.pane });
     });
   }
 
@@ -159,13 +82,13 @@ export default class Pane extends View {
 
   render(cx) {
     const t = theme();
-    if (props()?.overlay) return this.question(t);
     const p = this.me();
     if (!p) return div();
     const name = ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = p.pane;
+    const chat = p.mod === "chat";
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -185,18 +108,12 @@ export default class Pane extends View {
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(this.hovered, el => el
-        .when(p.mod === "chat" || chatAgent(p), (el) => el.child(this.switchButton(t, p)))
-        .child(this.splitButton(t, p, "right"))
-        .child(this.splitButton(t, p, "down"))
-        .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .child(this.closeButton(t, p)));
-  }
-
-  splitButton(t, p, direction) {
-    return div().id(`ph-${direction[0]}-${p.pane}`).p(3).rounded(4).text_color(t.dim)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { cx.stop_propagation(); this.split(p, direction, cx); })
-      .child(svg(`mods/chat-pane/split-${direction}.svg`).size(14));
+        .when(chat || chatAgent(p), (el) => el.child(this.switchButton(t, p)))
+        .when(!chat, (el) => el
+          .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
+          .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
+          .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane })))
+        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
   }
 
   // A chat icon on an agent's terminal, a terminal icon on its chat.
@@ -205,53 +122,7 @@ export default class Pane extends View {
     return div().id(`ph-s-${p.pane}`).p(3).rounded(4).text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip(chat ? "Switch to terminal" : "Switch to chat")
-      .on_click((_e, cx) => { cx.stop_propagation(); if (chat) this.toTerminal(p, cx); else this.toChat(p, cx); })
+      .on_click((_e, cx) => { cx.stop_propagation(); if (chat) run("pane.close", { pane: p.pane }); else this.toChat(p, cx); })
       .child(svg(`mods/chat-pane/${chat ? "terminal" : "chat"}.svg`).size(14));
-  }
-
-  closeButton(t, p) {
-    return div().id(`ph-x-${p.pane}`).p(3).rounded(4).text_color(t.dim)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { cx.stop_propagation(); this.closePane(p, cx); })
-      .child(svg("mods/chat-pane/close.svg").size(14));
-  }
-
-  answer(what, cx) {
-    const { overlay, ask, chat } = props();
-    closeOverlay(overlay);
-    const chatPane = panes().find((x) => x.pane === chat);
-    const agentTerm = () => terminals().find((x) => x.address === panes().find((x) => x.pane === ask)?.terminal);
-    if (what === "end") {
-      // Ends the agent and closes its chat with it: the whole tab when that's all it holds.
-      const tab = panes().find((x) => x.pane === ask)?.tab;
-      if (tab && !panes().some((x) => x.tab === tab && x.pane !== ask && x.pane !== chat)) run("tab.close", { id: tab, confirmed: true });
-      else { run("pane.close", { pane: ask }); run("pane.close", { pane: chat }); }
-    }
-    // Only the agent's terminal goes; other panes beside the chat stay.
-    else if (what === "hide" && chatPane) cx.spawn(async () => { try { await hide(agentTerm(), chatPane.tab); } catch {} });
-  }
-
-  question(t) {
-    const button = (id, label, primary, what) =>
-      h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1().border_color(primary ? t.solid : t.input)
-        .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
-        .cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.answer(what, cx)).child(label);
-    return v_flex().id("ask").track_focus(this.handle)
-      .on_key_down((e, cx) => {
-        if (e.key === "enter") this.answer("end", cx);
-        else if (e.key === "escape") this.answer("cancel", cx);
-        else return;
-        cx.stop_propagation();
-      })
-      .size_full().min_h(0).p(18).gap(12).bg(t.popover).text_size(13)
-      .child(h_flex().items_center()
-        .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("End this agent?"))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(div().flex_1().min_h(0).text_color(t.muted)
-        .child("Closing this terminal ends the agent and closes its chat. Hide terminal keeps it running."))
-      .child(h_flex().justify_end().gap(8).text_size(12)
-        .child(button("cancel", "Cancel", false, "cancel"))
-        .child(button("hide", "Hide terminal", false, "hide"))
-        .child(button("end", "End agent", true, "end")));
   }
 }

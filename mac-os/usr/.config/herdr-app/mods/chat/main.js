@@ -22,7 +22,6 @@ import { loadCommands, matchCommands } from "./commands.js";
 import { askSide, sessionOf, control, listSessions, askCodexSide, codexCalls } from "./sdk.js";
 import { copyText, pasteImage, openFile, pickFiles, imageSize } from "./platform.js";
 import { live } from "./stream.js";
-import { herdr, chatTab, away, show } from "./backstage.js";
 import config from "./config.js";
 
 const ASK_FIRST = "Answer the question above first.";
@@ -92,6 +91,16 @@ split=$("$H" do pane.split "{\\"direction\\":\\"right\\",\\"mod\\":\\"chat\\",\\
 pane=$(printf '%s\n' "$split" | sed -n 's/.*"pane": *"\\([^"]*\\)".*/\\1/p')
 [ -n "$pane" ] && "$H" do pane.zoom "{\\"pane\\":\\"$pane\\"}" >/dev/null
 echo "$term"`;
+
+// Opens a chat pane on a running agent's terminal ($1 the focus, $2 the split)
+// and zooms the chat over it, in one shell run for the same reason.
+const OPEN_ON = `
+H=$(command -v herdr-app || echo "$HOME/.local/bin/herdr-app")
+"$H" do pane.focus "$1" >/dev/null
+split=$("$H" do pane.split "$2") || { echo "$split" >&2; exit 1; }
+pane=$(printf '%s\n' "$split" | sed -n 's/.*"pane": *"\\([^"]*\\)".*/\\1/p')
+[ -n "$pane" ] && "$H" do pane.zoom "{\\"pane\\":\\"$pane\\"}" >/dev/null
+true`;
 
 
 // Claude Code's permission modes, in its shift+tab order, and how its footer names them.
@@ -242,9 +251,9 @@ export default class Chat extends View {
       ]);
     } catch {}
 
+    // chat-tabs clears out this folder (see its sweep).
     cx.spawn(async (cx) => {
       await fs.mkdir(`${appHome()}/${CACHE}`, { recursive: true }).catch(() => {});
-      await exec("find", [`${appHome()}/${CACHE}`, "-mtime", "+7", "-type", "f", "-delete"]).catch(() => {});
     });
     cx.spawn(async (cx) => {
       for (;;) {
@@ -262,11 +271,15 @@ export default class Chat extends View {
     return terminals().find((x) => x.address === this.term) ?? null;
   }
 
-  // Whether keys typed now go to the agent's terminal. The polls below don't
-  // read its screen then, since a read soon after a keystroke holds back the
-  // terminal's echo for about 2.5 seconds.
-  typingThere() {
-    return focused()?.terminal === this.term;
+  // A chat is a view in place of its agent's terminal, so it closes once the
+  // terminal is the view again: zoomed over it, or given the keyboard. It never
+  // reads a screen that's being typed on, since a read soon after a keystroke
+  // holds back the terminal's echo for about 2.5 seconds.
+  replaced() {
+    if (this.dialog || !this.term) return false;
+    if (focused()?.terminal === this.term) return true;
+    const mine = this.myPane();
+    return Boolean(mine && panes().some((p) => p.terminal === this.term && p.tab === mine.tab && p.zoomed));
   }
 
   // The agent's tab and space, from the labels Herdr gives its terminal.
@@ -276,18 +289,10 @@ export default class Chat extends View {
     return id ? (m ? `${m}/${id}` : id) : null;
   }
 
-  // This chat's pane: in the agent's tab, or the tab the agent stepped out of.
+  // This chat's pane, in its agent's tab.
   myPane() {
-    for (const tab of [this.label("tab"), chatTab(this.terminal())]) {
-      const mine = tab && panes().find((p) => p.mod === "chat" && p.tab === tab);
-      if (mine) return mine;
-    }
-    return null;
-  }
-
-  // Whether the agent's terminal is out of sight: in a tab of its own, or behind the zoomed chat.
-  termHidden(mine) {
-    return away(this.terminal()) || (mine.zoomed && panes().some((p) => p.terminal === this.term && p.tab === mine.tab));
+    const tab = this.label("tab");
+    return (tab && panes().find((p) => p.mod === "chat" && p.tab === tab)) ?? null;
   }
 
   // The agent's terminal has ended (its pane was closed, or it was killed).
@@ -335,12 +340,7 @@ export default class Chat extends View {
     cx.spawn(async (cx) => {
       while (this.streamLoop === loop && this.terminal()?.status === "working") {
         loop.beat = Date.now();
-        // Unread while the person types there, the last read would go stale.
-        if (this.typingThere()) {
-          if (this.stream || this.running) { this.stream = null; this.running = null; cx.notify(); }
-          await exec("sh", ["-c", "sleep 0.35"]);
-          continue;
-        }
+        if (this.replaced()) break;
         const r = await hc(["read", this.term, "--lines", "80"]).catch(() => null);
         const now = r ? live(r.stdout, kind) : null;
         const text = now?.kind === "text" ? now.text : null;
@@ -1153,36 +1153,12 @@ export default class Chat extends View {
 
   // Follows the terminal: which agent runs there, which log it writes, and
   // what it shows while waiting for the person.
-  // While the agent's terminal is away from the chat (Hide terminal), its own
-  // tab stays out of sight: going there (the Agents list, a toast) shows the
-  // chat instead, and whatever brings the tab back (a finished reply) puts it
-  // away again. Called from render too, so the switch is immediate.
-  keepAway() {
-    const term = this.terminal();
-    const own = away(term) && spaces().flatMap((s) => s.tabs).find((x) => x.id === this.label("tab"));
-    const mine = own && this.myPane();
-    if (!own || !mine) return;
-    if (own.active) {
-      if (this.redirected === own.id) return;
-      this.redirected = own.id;
-      run("tab.select", { id: mine.tab });
-      run("pane.focus", { pane: mine.pane });
-      return;
-    }
-    this.redirected = null;
-    // Once per few seconds: render runs again before the settle shows.
-    if (!own.settled && term.status !== "blocked" && !(Date.now() - (this.settled?.[own.id] ?? 0) < 3000)) {
-      this.settled = { [own.id]: Date.now() };
-      run("tab.settle", { id: own.id });
-    }
-  }
-
   check(cx) {
     this.checked = Date.now();
     const term = this.terminal();
     const mine = this.myPane();
     if (mine) this.pane = mine.pane;
-    this.keepAway();
+    if (this.replaced()) return this.closeChat();
     const kind = agentKind(term);
     this.loadCmds(term, kind, cx);
     // A loop that went quiet has stopped (a reload of the mod ends its tasks
@@ -1215,8 +1191,7 @@ export default class Chat extends View {
     // already reports a status has started: until its log loads, its screen
     // is the conversation, and a numbered list there isn't a question.
     const started = ["working", "idle", "done"].includes(term?.status);
-    const typing = this.typingThere();
-    if (!typing && (term?.status === "blocked" || (term && !this.t && term.state === "live" && !started))) {
+    if (term?.status === "blocked" || (term && !this.t && term.state === "live" && !started)) {
       this.idleAsk = null;
       cx.spawn(async (cx) => {
         const r = await hc(["read", this.term, "--lines", "40"]);
@@ -1224,7 +1199,7 @@ export default class Chat extends View {
         this.trustFolder();
         cx.notify();
       });
-    } else if (!typing && this.t && ["idle", "done"].includes(term?.status) && !this.panelLive()) {
+    } else if (this.t && ["idle", "done"].includes(term?.status) && !this.panelLive()) {
       // A menu the agent opens on its own once a turn ends (an offer, a setup
       // form) doesn't report "blocked": only the screen shows it.
       cx.spawn(async (cx) => {
@@ -1408,16 +1383,22 @@ export default class Chat extends View {
     }
   }
 
+  // The copies go in this chat's own folder, which chat-tabs removes once the
+  // chat has closed. An image already in Herdr's folder (an attachment) shows in place.
   cache(img, cx) {
     img.ref ??= img.data ? hash(img.data.slice(0, 8192) + img.data.length) : hash(img.path);
     if (this.images[img.ref]) return;
     this.images[img.ref] = "pending";
     cx.spawn(async (cx) => {
       try {
+        const home = appHome();
+        const inPlace = !img.data && img.path.startsWith(`${home}/`);
         const ext = img.ext ?? (img.path.split(".").pop() || "png").toLowerCase();
-        const rel = `${CACHE}/${img.ref}.${ext}`, abs = `${appHome()}/${rel}`;
+        const dir = this.pane ? `${CACHE}/panes/${encodeURIComponent(this.pane)}` : CACHE;
+        const rel = inPlace ? img.path.slice(home.length + 1) : `${dir}/${img.ref}.${ext}`, abs = `${home}/${rel}`;
+        if (!inPlace) await fs.mkdir(`${home}/${dir}`, { recursive: true }).catch(() => {});
         if (img.data) await fs.writeFile(abs, Buffer.from(img.data, "base64"));
-        else if ((await exec("cp", [img.path, abs])).code !== 0) throw new Error("copy failed");
+        else if (!inPlace && (await exec("cp", [img.path, abs])).code !== 0) throw new Error("copy failed");
         const { w, h } = (await imageSize(abs)) ?? { w: 320, h: 240 };
         this.images[img.ref] = { rel, abs, w, h };
       } catch {
@@ -1514,14 +1495,20 @@ export default class Chat extends View {
     return s && (s.machine ?? null) === machine && s.folder ? s.folder : machine ? "" : home();
   }
 
-  // Opens a chat beside an agent that's already running.
-  openBeside(address, cx) {
+  // Opens a chat on an agent that's already running, in place of its terminal:
+  // the chat it has (the view it was left on), else a new one.
+  openOn(address, cx) {
     cx.spawn(async (cx) => {
       try {
-        const pane = panes().find((p) => p.terminal === address)?.pane;
-        if (!pane) throw new Error("That agent has no pane to open beside");
-        run("pane.focus", { pane });
-        await herdr("pane.split", { direction: "right", pane, mod: "chat", props: { terminal: address } });
+        const term = panes().find((p) => p.terminal === address);
+        if (!term) throw new Error("That agent has no pane to open a chat on");
+        const chat = panes().find((p) => p.mod === "chat" && p.tab === term.tab);
+        if (chat) run("pane.focus", { pane: chat.pane });
+        else {
+          const split = { direction: "right", pane: term.pane, mod: "chat", props: { terminal: address } };
+          const r = await exec("sh", ["-c", OPEN_ON, "sh", JSON.stringify({ pane: term.pane }), JSON.stringify(split)]);
+          if (r.code !== 0) throw new Error(r.stderr.trim() || "Couldn't open the chat");
+        }
         closeOverlay(props().overlay);
       } catch (e) {
         this.error = String(e?.message ?? e);
@@ -1573,40 +1560,10 @@ export default class Chat extends View {
     return this.catalogs[`${kind}@${machine ?? ""}`] ?? null;
   }
 
-  // Shows the agent's terminal beside the chat, the chat on the right.
-  showTerminal(cx) {
-    const mine = this.myPane();
-    if (!mine) {
-      if (this.terminal()?.state === "live") run("terminal.peek", { terminal: this.term });
-      return;
-    }
-    if (!this.termHidden(mine)) {
-      const tp = panes().find((p) => p.terminal === this.term);
-      return tp && run("pane.focus", { pane: tp.pane });
-    }
-    if (this.moving) return;
-    this.moving = true;
-    // One after another through the CLI: a swap sent before the zoom lands
-    // does nothing.
-    cx.spawn(async (cx) => {
-      try {
-        if (mine.zoomed) await herdr("pane.zoom", { pane: mine.pane });
-        const back = away(this.terminal());
-        if (back) await show(this.terminal());
-        let tp = null;
-        for (let i = 0; i < 30 && !tp; i++) {
-          tp = panes().find((p) => p.terminal === this.term && p.tab === mine.tab);
-          if (!tp) await exec("sh", ["-c", "sleep 0.1"]);
-        }
-        if (tp) {
-          // A returning terminal lands last in the tab: trade places so the chat stays on the right.
-          if (back) await herdr("pane.swap", { pane: tp.pane, target: mine.pane }).catch(() => {});
-          await herdr("pane.focus", { pane: tp.pane });
-        }
-      } catch (e) { this.error = `Couldn't show the terminal: ${e?.message ?? e}`; }
-      this.moving = false;
-      cx.notify();
-    });
+  // Switches to the agent's terminal: the chat closes, and the terminal is its tab's view again.
+  showTerminal() {
+    if (this.myPane()) return this.closeChat();
+    if (this.terminal()?.state === "live") run("terminal.peek", { terminal: this.term });
   }
 
   // Dropped files are copied first: a screenshot dragged from its corner
@@ -1911,7 +1868,7 @@ export default class Chat extends View {
       .child(div().pt(4).text_size(z(12)).text_color(t.dim).child("Type your first message below, or press Start to begin without one."))
       .when(running.length > 0, (el) => el.child(label("Or continue a running agent")).children(running.map((a) =>
         h_flex().id(`pick-${a.address}`).gap(8).px(10).py(7).rounded(8).cursor_pointer().bg(t.surface).hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => this.openBeside(a.address, cx))
+          .on_click((_e, cx) => this.openOn(a.address, cx))
           .child(div().flex_none().font_semibold().text_size(z(12.5)).child(AGENTS[agentKind(a)]))
           .child(div().flex_1().min_w(0).truncate().text_size(z(12)).text_color(t.dim).child(`${a.title || a.address} · ${tilde(a.foreground?.cwd ?? a.cwd ?? "")}`)))));
     return div().id("new-scroll").flex_1().min_h(0).overflow_y_scrollbar()
@@ -2239,7 +2196,6 @@ export default class Chat extends View {
     // The body text is the size config.js gives, else the terminal's.
     zoom = (Number(config.font_size) || code()) / 13;
     const term = this.term ? this.terminal() : null;
-    if (term) this.keepAway();
     // The 2-second check stopped too (see check): start it again.
     if (this.term && cx && Date.now() - (this.checked ?? 0) > 10000) {
       this.checked = Date.now();

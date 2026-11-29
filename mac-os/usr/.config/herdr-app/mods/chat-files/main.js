@@ -1,7 +1,7 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, terminals, focused, exec, readTextFile, watchFolder, theme, settings, window } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -47,16 +47,12 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
-// A mod pane (a chat) has no folder of its own: it stands for its tab's agent
-// terminal, which Hide terminal may have moved to a tab of its own (label chat.tab).
+// A mod pane (a chat) has no folder of its own: it stands for its tab's agent terminal.
 function tabCwd(pane) {
   if (!pane || pane.terminal) return null;
   const inTab = panes().filter((p) => p.tab === pane.tab && p.cwd);
   const here = inTab.find((p) => p.program?.agent || p.status) ?? inTab[0];
-  if (here) return here.cwd;
-  const tab = pane.tab.split("/").pop();
-  const hidden = terminals().find((x) => x.state === "live" && x.labels?.["chat.tab"] === tab);
-  return (hidden && panes().find((p) => p.terminal === hidden.address)?.cwd) || null;
+  return here?.cwd ?? null;
 }
 
 function location() {

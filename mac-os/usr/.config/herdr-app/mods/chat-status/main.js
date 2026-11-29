@@ -1,20 +1,16 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, panes, terminals, focused, theme, run, window, keys } from "herdr";
+import { spaces, agents, panes, focused, theme, run, window, keys } from "herdr";
 
 // A mod pane (a chat) has no folder, so the space has no branch while one is
-// focused: it stands for its tab's agent terminal, which Hide terminal may
-// have moved to a tab of its own (label chat.tab).
+// focused: it stands for its tab's agent terminal.
 function tabBranch() {
   const f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
   if (!pane || pane.terminal) return null;
   const inTab = panes().filter((p) => p.tab === pane.tab && p.terminal);
   const here = inTab.find((p) => p.program?.agent || p.status) ?? inTab[0];
-  if (here) return here.branch;
-  const tab = pane.tab.split("/").pop();
-  const hidden = terminals().find((x) => x.state === "live" && x.labels?.["chat.tab"] === tab);
-  return (hidden && panes().find((p) => p.terminal === hidden.address)?.branch) || null;
+  return here?.branch ?? null;
 }
 
 export default class WorkspaceStatus extends View {
