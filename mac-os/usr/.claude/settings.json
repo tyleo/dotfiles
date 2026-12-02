@@ -15,6 +15,15 @@
           }
         ],
         "matcher": "^(startup|resume|clear|compact|fork)$"
+      },
+      {
+        "hooks": [
+          {
+            "command": "~/.claude/hooks/program-resume.sh",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
       }
     ]
   },

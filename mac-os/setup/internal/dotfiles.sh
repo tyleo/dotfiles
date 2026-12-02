@@ -23,6 +23,9 @@ items=(
   "$REPO/mac-os/usr/.claude/file-suggestion.sh"
   "$HOME/.claude/file-suggestion.sh"
 
+  "$REPO/mac-os/usr/.claude/hooks/program-resume.sh"
+  "$HOME/.claude/hooks/program-resume.sh"
+
   "$REPO/mac-os/usr/.claude/statusline.sh"
   "$HOME/.claude/statusline.sh"
 
