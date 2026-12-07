@@ -1,8 +1,5 @@
-// A pane's header, for layouts that frame their panes:
-//   { "tab": "active", "pane": { "header": { "content": { "mod": "chat-pane" } } } }
-// Shows the program's icon (the app's program table), the agent's name or
-// the terminal's title, the folder, and the agent's status; buttons split, zoom and close
-// this pane. Props from the app: { pane, terminal }. Click: focus the pane.
+// A pane's header: Herdr's sheet-pane with a button that switches an agent
+// between its terminal and its chat.
 // Chat switches go through the tab bar (chat-tabs.switch:<pane>) because each
 // one takes this header's pane away, which would stop a switch run from here.
 
@@ -21,6 +18,26 @@ function folder(cwd) {
   return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
 }
 
+function programInk(theme, background) {
+  const rgb = [1, 3, 5].map(i => parseInt(background.slice(i, i + 2), 16));
+  const linear = channel => {
+    const srgb = channel / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  };
+  const light = 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]);
+  const black = (light + 0.05) / 0.05;
+  const white = 1.05 / (light + 0.05);
+  const ink = black >= white ? 0 : 255;
+  const mix = weight => "#" + rgb.map(channel =>
+    Math.round(channel + (ink - channel) * weight).toString(16).padStart(2, "0")
+  ).join("");
+  const foreground = mix(1);
+  return {
+    ...theme, foreground, muted: foreground, dim: mix(0.78), hover: mix(0.12),
+    accent: foreground, working: foreground, blocked: foreground, done: foreground,
+  };
+}
+
 // Claude Code or Codex: the agents the chat mod can show.
 function chatAgent(p) {
   const term = p.terminal && terminals().find((x) => x.address === p.terminal);
@@ -29,14 +46,18 @@ function chatAgent(p) {
   return what.includes("claude") || what.includes("codex");
 }
 
-export default class Pane extends View {
-  init() {
-    this.hovered = false;
-  }
+// A chat pane has no program, folder or status. Its agent terminal has them,
+// in the tab where it waits (label chat.tab).
+function agentPane(chat, all) {
+  const tab = chat.tab.split("/").pop();
+  const machine = chat.tab.includes("/") ? chat.tab.split("/")[0] : null;
+  const term = terminals().find((x) => x.state === "live" && x.labels?.["chat.tab"] === tab
+    && (x.address.includes("/") ? x.address.split("/")[0] : null) === machine);
+  return (term && all.find((p) => p.terminal === term.address)) || null;
+}
 
-  me() {
-    return panes().find((p) => p.pane === props()?.pane);
-  }
+export default class Pane extends View {
+  init() { this.hovered = false; }
 
   button(t, id, icon, command, args) {
     return div()
@@ -49,51 +70,62 @@ export default class Pane extends View {
         cx.stop_propagation();
         run(command, args);
       })
-      .child(svg(`mods/chat-pane/${icon}.svg`).size(14));
+      .child(svg(`mods/pane/${icon}.svg`).size(14));
   }
 
-  render(cx) {
-    const t = theme();
-    const p = this.me();
+  // A chat icon on an agent's terminal, a terminal icon on its chat.
+  switchButton(t, pane, chat) {
+    return div().id(`ph-s-${pane}`).p(3).rounded(4).text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(chat ? "Switch to terminal" : "Switch to chat")
+      .on_click((_e, cx) => { cx.stop_propagation(); run(`chat-tabs.switch:${pane}`); })
+      .child(svg(`mods/chat-pane/${chat ? "terminal" : "chat"}.svg`).size(14));
+  }
+
+  render() {
+    const pane = props()?.pane;
+    const all = panes();
+    const p = all.find(p => p.pane === pane);
     if (!p) return div();
-    const name = ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
-    const pic = icon(p.program, 14, t.dim);
-    const st = p.status;
-    const pane = p.pane;
+    const base = theme();
+    const background = p.program_background;
+    const t = background ? programInk(base, background) : base;
     const chat = p.mod === "chat";
+    const agent = chat ? agentPane(p, all) : null;
+    // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
+    const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
+    const name = chat ? "Chat" : p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
+    const pic = icon(agent?.program ?? p.program, 14, p.focused ? t.foreground : t.dim);
+    const st = agent?.status ?? p.status;
+    const cwd = agent?.cwd ?? p.cwd, branch = agent?.branch ?? p.branch;
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
-      .px(10)
+      .px(14)
       .gap(8)
       .items_center()
-      .bg(t.background)
-      .border_b(1)
-      .border_color(t.border)
-      .text_size(12)
+      .when(!background, el => el.bg(t.background))
+      .text_size(12.5)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
-      .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
-      .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
+      .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
+      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
+      .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
+        .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
+        .hover(s => s.bg(t.accent + "38")).tooltip("Show all panes")
+        .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
+        .child(svg("mods/pane/unzoom.svg").size(12))
+        .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
+      .child(div().flex_1().truncate().text_color(t.dim).child(branch ? `${folder(cwd)} · ${branch}` : folder(cwd)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(this.hovered, el => el
-        .when(chat || chatAgent(p), (el) => el.child(this.switchButton(t, p)))
+        .when(chat || chatAgent(p), (el) => el.child(this.switchButton(t, pane, chat)))
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
+        // Closing a chat leaves its agent running, back in its terminal.
         .child(this.button(t, `ph-x-${pane}`, "close", chat ? `chat-tabs.switch:${pane}` : "pane.close", { pane })));
-  }
-
-  // A chat icon on an agent's terminal, a terminal icon on its chat.
-  switchButton(t, p) {
-    const chat = p.mod === "chat";
-    return div().id(`ph-s-${p.pane}`).p(3).rounded(4).text_color(t.dim)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(chat ? "Switch to terminal" : "Switch to chat")
-      .on_click((_e, cx) => { cx.stop_propagation(); run(`chat-tabs.switch:${p.pane}`); })
-      .child(svg(`mods/chat-pane/${chat ? "terminal" : "chat"}.svg`).size(14));
   }
 }

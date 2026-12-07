@@ -101,11 +101,13 @@ items=(
 
 install_rows 2 install_dotfile "${items[@]}"
 
-# The mods of Herdr's chat layout, from github.com/naruse/herdr-chat with local
-# edits. Each deploys as a whole folder, so a new file in one needs no row here.
+# The mods of Herdr's chat layout: the chat from github.com/naruse/herdr-chat
+# with local edits, clones of Herdr's own mods that know about it, and the
+# keep-awake control. Each deploys as a whole folder, so a new file in one
+# needs no row here.
 mod_dirs=(
-  "$REPO/mac-os/usr/.config/herdr-app/mods/agents-chat"
-  "$HOME/.config/herdr-app/mods/agents-chat"
+  "$REPO/mac-os/usr/.config/herdr-app/mods/caffeinate"
+  "$HOME/.config/herdr-app/mods/caffeinate"
 
   "$REPO/mac-os/usr/.config/herdr-app/mods/chat"
   "$HOME/.config/herdr-app/mods/chat"
@@ -122,14 +124,11 @@ mod_dirs=(
   "$REPO/mac-os/usr/.config/herdr-app/mods/chat-pane"
   "$HOME/.config/herdr-app/mods/chat-pane"
 
-  "$REPO/mac-os/usr/.config/herdr-app/mods/chat-status"
-  "$HOME/.config/herdr-app/mods/chat-status"
+  "$REPO/mac-os/usr/.config/herdr-app/mods/chat-side"
+  "$HOME/.config/herdr-app/mods/chat-side"
 
   "$REPO/mac-os/usr/.config/herdr-app/mods/chat-tabs"
   "$HOME/.config/herdr-app/mods/chat-tabs"
-
-  "$REPO/mac-os/usr/.config/herdr-app/mods/spaces-chat"
-  "$HOME/.config/herdr-app/mods/spaces-chat"
 )
 
 install_rows 2 install_dotfile_dir "${mod_dirs[@]}"

@@ -1,0 +1,21 @@
+{
+  "place": "none",
+  "title": "Keep awake",
+  "palette": [
+    {
+      "title": "Keep awake: Awake",
+      "command": "caffeinate.awake",
+      "words": "caffeinate sleep"
+    },
+    {
+      "title": "Keep awake: Off",
+      "command": "caffeinate.off",
+      "words": "caffeinate sleep"
+    },
+    {
+      "title": "Keep awake: Screen on",
+      "command": "caffeinate.screen",
+      "words": "caffeinate sleep display"
+    }
+  ]
+}
