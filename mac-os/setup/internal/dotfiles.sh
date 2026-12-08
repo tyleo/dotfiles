@@ -159,5 +159,7 @@ link_dir ../.agents/skills "$HOME/.claude/skills"
 
 # Merged rather than copied, so machine-local keys survive the deploy.
 merge_json_dotfile "$REPO/mac-os/usr/.claude/settings.json" "$HOME/.claude/settings.json"
+# Herdr's keys.json is its whole keymap, with no defaults underneath, so the
+# tracked copy holds every key.
 merge_json_dotfile "$REPO/mac-os/usr/.config/herdr-app/keys.json" "$HOME/.config/herdr-app/keys.json"
 merge_json_dotfile "$REPO/mac-os/usr/.config/herdr-app/settings.json" "$HOME/.config/herdr-app/settings.json"
