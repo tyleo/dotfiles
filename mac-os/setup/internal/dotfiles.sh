@@ -102,13 +102,9 @@ items=(
 install_rows 2 install_dotfile "${items[@]}"
 
 # The mods of Herdr's chat layout: the chat from github.com/naruse/herdr-chat
-# with local edits, clones of Herdr's own mods that know about it, and the
-# keep-awake control. Each deploys as a whole folder, so a new file in one
-# needs no row here.
+# with local edits, and clones of Herdr's own mods that know about it. Each
+# deploys as a whole folder, so a new file in one needs no row here.
 mod_dirs=(
-  "$REPO/mac-os/usr/.config/herdr-app/mods/caffeinate"
-  "$HOME/.config/herdr-app/mods/caffeinate"
-
   "$REPO/mac-os/usr/.config/herdr-app/mods/chat"
   "$HOME/.config/herdr-app/mods/chat"
 

@@ -297,37 +297,7 @@
               "content": {
                 "mod": "chat-side",
                 "props": {
-                  "part": "foot",
-                  "settings": false
-                }
-              }
-            },
-            {
-              "id": "caffeinate",
-              "type": "block",
-              "size": {
-                "px": 34
-              },
-              "content": {
-                "mod": "caffeinate",
-                "props": {
-                  "form": "menu",
-                  "align": "end",
-                  "line": true,
-                  "rail": "sidebar"
-                }
-              }
-            },
-            {
-              "id": "sidebar-settings",
-              "type": "block",
-              "size": {
-                "px": 34
-              },
-              "content": {
-                "mod": "chat-side",
-                "props": {
-                  "part": "settings"
+                  "part": "foot"
                 }
               }
             }
