@@ -24,6 +24,10 @@ fi
 # Only a terminal that speaks the protocol sets the token.
 [ -n "${OSC7577_TOKEN:-}" ] || exit 0
 
+# In Rex, Rex's own hook already reports a trusted `claude --resume <id>`, and a
+# report from here would replace it with an untrusted one.
+[ -z "${REX_BLOCK:-}" ] || exit 0
+
 {
   IFS= read -r session
   IFS= read -r transcript
