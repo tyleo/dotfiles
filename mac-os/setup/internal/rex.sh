@@ -18,11 +18,18 @@ install_dotfile_dir "$REPO/mac-os/usr/.config/rex" "$HOME/.config/rex"
 #
 # Args:
 # $1 - preference key
-# $2 - `defaults write` type flag, such as `-string` or `-float`
+# $2 - `defaults write` type flag, such as `-bool`, `-float` or `-string`
 # $3 - value
 set_rex_pref() {
-  local key="$1" type="$2" value="$3"
-  if [ "$(defaults read com.superlogical.rex "$key" 2>/dev/null)" = "$value" ]; then
+  local key="$1" type="$2" value="$3" want="$3"
+  # `defaults read` prints a boolean as 1 or 0.
+  if [ "$type" = "-bool" ]; then
+    case "$value" in
+    true) want=1 ;;
+    false) want=0 ;;
+    esac
+  fi
+  if [ "$(defaults read com.superlogical.rex "$key" 2>/dev/null)" = "$want" ]; then
     return
   fi
   defaults write com.superlogical.rex "$key" "$type" "$value"
@@ -39,6 +46,10 @@ prefs=(
   "Workspace.terminalFontPointSize"
   "-float"
   "13"
+
+  "Workspace.terminalFontSmoothing"
+  "-bool"
+  "true"
 
   "Workspace.terminalFontStyle"
   "-string"
