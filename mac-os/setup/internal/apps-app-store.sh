@@ -25,6 +25,9 @@ items=(
   "Amazon Kindle"
   302584613
 
+  "Amphetamine"
+  937984704
+
   "GarageBand"
   682658836
 
