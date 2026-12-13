@@ -31,6 +31,7 @@ steps=(
   cli.sh
   node.sh
   pkg.sh
+  rex.sh
   vscode.sh
   default-apps.sh
   dotfiles.sh

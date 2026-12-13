@@ -44,6 +44,7 @@ mac-os/setup/internal/homebrew.sh # just sync the Brewfile
 | `moshi.sh`          | Moshi hooks for Claude Code and Codex, plus a reminder to pair this Mac         |
 | `node.sh`           | nvm + an LTS Node, with Corepack enabled                                        |
 | `pkg.sh`            | CLI tools from a vendor's signed `.pkg` (PowerShell)                            |
+| `rex.sh`            | Rex's config folder and terminal font, which matches the Herdr app's            |
 | `vscode.sh`         | The listed VS Code extensions                                                   |
 
 Directly-downloaded apps (`apps-dmg.sh` / `apps-zip.sh`) own their own updates; `apps-manual.sh` and `apps-steam.sh` only nudge you - nothing is installed for those.
